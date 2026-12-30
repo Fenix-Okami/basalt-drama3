@@ -43,6 +43,6 @@
 <path d="M742 170V372" stroke="#f4ede7" stroke-width="1.5" stroke-dasharray="6 4"/>
 <path d="M40 397h26" stroke="#f4ede7" stroke-width="1.5" stroke-dasharray="6 4"/>
 <text x="76" y="402" font-size="14" fill="#f4ede7">1 = takes as long to make as to play</text>
-<text x="40" y="428" font-size="14" fill="#b9aa9d">RTX 5070 Ti, 16 requests of 8 to 13 seconds of speech, one run each, model already loaded</text>
+<text x="40" y="428" font-size="14" fill="#b9aa9d">Unpruned Fish Audio Drama 3 in NVFP4 on an RTX 5070 Ti. 16 requests of 8 to 13 seconds of speech, one run each, model already loaded</text>
 </g>
 </svg>

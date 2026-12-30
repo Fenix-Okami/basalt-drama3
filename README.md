@@ -11,6 +11,8 @@
 on one 16 GB NVIDIA Blackwell card.
 
 - **What it does:** turns text into speech with reference-voice conditioning and streaming playback. Dialogue supports speaker tags 0–15 (not concurrent requests). Multiple input texts can be submitted in one invocation and synthesized using one model load, sequentially or up to 8 at the same time with `--batch`.
+- **The full model, not pruned:** the file is quantized from Fish Audio's own unpruned weights (their October 29, 2026 release). All 256
+  experts of each of the 40 layers are in it. Only the precision is lower.
 - **How it fits in 16 GB:** its experts, most of the weights, are stored in 4-bit NVFP4. The most used stay in VRAM, the others in RAM.
 - **Why a fork:** [the upstream maintainer explained in issue #1692](https://github.com/jesdga95/basalt/issues/1692#issuecomment-7483803505) that Basalt is focused on text and vision LLMs, and audio models are outside its current scope. Drama 3's language backbone is a close fit, but its audio codebook decoder and vocoder require a separate pipeline. This fork implements that speech pipeline independently.
 - **What you need:** Windows (Linux is untested), a Blackwell GPU, and to [build it yourself](docs/models/drama-3.md#set-up).

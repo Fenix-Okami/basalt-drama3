@@ -3,6 +3,7 @@
 The pack (`Drama-3-NVFP4.basalt`, 23.84 GiB) is built from Fish Audio's release alone
 ([fishaudio/drama-3](https://huggingface.co/fishaudio/drama-3/tree/9718202c34c295af2c12a665b715f2669797a2c3), revision
 `9718202c34c295af2c12a665b715f2669797a2c3`, Fish Audio Community License), whose weights are of October 29, 2026.
+Nothing is pruned: all 256 experts of each of the 40 layers are kept, and only their precision changes.
 [checkpoint_drama3.py](../../tools/convert/checkpoint_drama3.py) is what `convert.py --checkpoint` runs on a directory whose
 `config.json` says `fish_omni`. The built pack is on [Hugging Face](https://huggingface.co/Fenix-Okami/Drama-3-Basalt), SHA-256
 `a274d5813366585f16fe7727e3768a18c05655b9fa669024a91cf2cf9c78cac3`. How to run it: [guide](../models/drama-3.md).

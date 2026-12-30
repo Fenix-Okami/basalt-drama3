@@ -168,7 +168,8 @@ each row, from the first prompt to the last piece of sound, without loading the 
 | 4 | 5.6x | 1.5x | 100 |
 | 8 | 5.9x | 0.8x | 92 |
 
-The more texts run together, the slower each one is, prompt included. With 8, each one takes longer to make than to hear. The gain needs enough texts to keep the batch full.
+The more texts run together, the slower each one is, prompt included. With 8, each one takes longer to make than to hear. The gain needs
+enough texts to keep the batch full.
 
 ## Limits
 
