@@ -1,5 +1,5 @@
 # Generate two independent clips with one set of weights and check the PCM headers and frame counts.
-# Then speak twice in the first clip's voice. The second take starts from the kept voice and must match.
+# Then speak twice in the first clip's voice, on the GPU alone. The second take starts from the kept voice and must match.
 if("$ENV{BASALT_DRAMA3_PACK}" STREQUAL "" OR "$ENV{BASALT_DRAMA3_PYTHON}" STREQUAL "")
   message("SKIP Drama 3 speech test needs BASALT_DRAMA3_PACK and BASALT_DRAMA3_PYTHON")
   return()
@@ -38,7 +38,7 @@ endforeach()
 message("${reply}")
 
 execute_process(COMMAND "$ENV{BASALT_DRAMA3_PYTHON}" -B -m src.models.qwen35.drama3
-                --model "$ENV{BASALT_DRAMA3_PACK}" --seed 42 --voice "${base}-1.wav" --voice-text "${sentence}"
+                --model "$ENV{BASALT_DRAMA3_PACK}" --seed 42 --no-cpu-experts --voice "${base}-1.wav" --voice-text "${sentence}"
                 --text "Good night." --out "${base}-3.wav" --text "Good night." --out "${base}-4.wav"
                 WORKING_DIRECTORY "${ROOT}" OUTPUT_VARIABLE reply ERROR_VARIABLE log RESULT_VARIABLE status)
 if(NOT status STREQUAL "0")

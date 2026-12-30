@@ -75,16 +75,17 @@ PATH. Without it the command only writes the WAV files, which are the same eithe
 The first two pieces hold eight frames (0.37 seconds) and later ones up to a second. A take that fails has
 already been heard in part, so its retry repeats those words. The WAV holds only the accepted takes.
 
-## Let the processor compute experts
+## Experts on the processor
 
-Add `--cpu-experts`, or pass `cpu_experts=True` to `SpeechSession`, when the experts don't all fit in VRAM. The processor
-then computes most of the missing ones from system RAM while the GPU runs the others, instead of copying them all over
-PCIe. It helps when the processor reads RAM faster than the bus carries it. It keeps every core busy while speech is generated.
+When the experts don't all fit in VRAM, the processor computes most of the missing ones from system RAM while the GPU
+runs the others, instead of copying them all over PCIe. This helps when the processor reads RAM faster than the bus carries
+it. It keeps every core busy while speech is generated. `--no-cpu-experts`, or `cpu_experts=False` for `SpeechSession`,
+turns it off.
 
-The processor rounds its inputs to 8 bits, so a seed gives another take than without the option. The take also depends on
+The processor rounds its inputs to 8 bits, so a seed gives another take than on the GPU alone. The take also depends on
 which experts are in VRAM, so on the texts spoken before in the same session and on the free VRAM at the start, which other
-programs change. A command repeats its output only when the log shows the same number of experts in VRAM. Leave the option
-out when a seed has to give the same take every time.
+programs change. A command repeats its output only when the log shows the same number of experts in VRAM. Use
+`--no-cpu-experts` when a seed has to give the same take every time.
 
 ## Speak with a sample's voice
 
@@ -249,7 +250,7 @@ RAM over the least used one, then runs the same W4A16 products. Up to 512 prompt
 together, so that it copies each expert they use at most once, in several passes when they need more than
 it has room for. Their results are those of single rows. An expert's use counts half as much
 after 32 rows, so the copies follow the text, the voice and the language. The output does not
-depend on which experts have copies. Routing and copying stay inside the native CUDA graph. With `--cpu-experts`,
+depend on which experts have copies. Routing and copying stay inside the native CUDA graph. With the processor's share,
 the GPU only copies an expert whose use exceeds the least used one's by more than one row, with a half-life of 100 rows.
 It hands the others to Basalt's expert pool and waits for their results inside the same graph. Prompt rows run on the GPU alone. At exit
 the log gives the average number of experts copied for each row and computed by the processor. With room for fewer than eight
