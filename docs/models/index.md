@@ -3,7 +3,8 @@
 **Qwen3.6-35B-A3B is deprecated.** Default builds include its successor [Qwen4-35B-A3B](qwen4-35b-a3b.md).
 To run an existing Qwen3.6-35B-A3B pack, [build from source](../building.md#building-only-some-models) with `-DBASALT_MODELS=qwen35moe`.
 
-This fork adds a text to speech model, [Fish Audio Drama 3](drama-3.md), which runs through its own command instead of the server.
+This fork adds a text to speech model, [Fish Audio Drama 3](drama-3.md). It runs through its own command instead of the server, so it is
+not in the table or in `models.json`.
 
 A model is one `.basalt` file, mixture-of-experts or dense. The server reads the architecture from the
 file and picks the chat format, tool syntax and thinking switch. Several models can share one address ([router](../configuration/models.md)).

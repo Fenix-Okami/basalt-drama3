@@ -19,6 +19,8 @@ The `qwen35moe` architecture: 40 layers (30 gated delta-net, 10 gated attention)
 ## Memory and cards
 
 - **Single card only:** All weights and routed experts stay resident on the main Blackwell GPU (21.1 GiB); multi-GPU (`peer` and `split`) is refused.
+- **Less VRAM, in this fork only:** the expert layers that do not fit stay in page-locked RAM and are read over PCIe, where Basalt refuses to start.
+  Not measured with this pack ([what this fork changes](../fork.md#changed-in-shared-code)).
 - **Context:** `--max-context`, default 8,192, up to 262,144 (past it with `--rope-scaling yarn --rope-scale F`). Supports `--kv fp16` (default), `--kv int8`, `--kv nvfp4` and the experimental `--kv k8v5` (9.1 KiB per position over the 10 attention layers against int8's 10.3; one card, not with `--kv-resident`).
 - **Slots:** one request runs at a time unless `--max-running N` asks for up to 64, each slot's cells and recurrent state from the
   KV pool while it holds a conversation ([running](../running.md#concurrent-requests)).
