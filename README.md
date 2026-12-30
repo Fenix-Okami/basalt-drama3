@@ -17,7 +17,9 @@ python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "T
 
 | | |
 | --- | --- |
-| Speed | 84.7 audio frames a second, 3.9 times real time (median of 100 short takes) |
+| Speed, from the text to the finished WAV | 3.2 times real time on short texts (median of 100 takes), 3.5 times on a 28 s passage |
+| Speed of the generation alone | 84.7 audio frames a second, 3.9 times real time. Leaves out reading the text, about 0.2 s |
+| Loading the model | 16 s from an NVMe SSD, once per start and in none of these speeds |
 | First sound of a stream | 0.31 s after the text, with the model loaded |
 | Words | 195 of 200 short takes transcribed back to their text, the other five by a second speech recognizer |
 | Needs | 23.84 GiB for the model file, 16.9 GiB of RAM for the experts, a Blackwell GPU |
