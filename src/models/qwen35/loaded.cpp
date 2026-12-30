@@ -115,6 +115,7 @@ Loaded::~Loaded() {
         cudaFree(embd_dev_);
     }
     if (experts_dev_) cudaFree(experts_dev_);
+    if (experts_host_) cudaFreeHost(experts_host_);
 }
 
 std::string Loaded::gpu_report(int card) const {
@@ -198,7 +199,6 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
         return false;
     }
     plan_file_ = plan_.file(path);
-    if (moe_ && !plan_experts(path, g, want_mtp, err)) return false;
     dense::BlockDrafter bd_meta;
     if (want_block && !block_meta(gg, bd_meta, g.n_embd, g.n_layers, err)) return false;
     if (want_block) bd_meta.window = (int) std::min<int64_t>(bd_meta.window, req.max_context);
@@ -236,6 +236,11 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     stage_file_ = stage_plan_.file(path);
     // a layer split's later layers sit on the cards that hold them; two cards stay on the second card alone
     const bool many = bounds_.size() > 2;
+    size_t before_weights = 0, device_total = 0;
+    if (moe_ && core::gpu_mem_info(&before_weights, &device_total) != cudaSuccess) {
+        err = "qwen35moe: cannot query device memory";
+        return false;
+    }
     std::vector<size_t> card_block(std::max<size_t>(req.gpus.cards.size(), 1), kNoBlock);   // per card, its weights' block
     {   // each card's weights in one block
         if (many) {
@@ -259,6 +264,14 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     // the prompt split's copy of the last layers: its card's block reserved now, its weights read in the start's pass
     if (split_at_ == 0 && req.gpus.cards.size() > 1 && !plan_stage(gg, g, req.gpus, err)) return false;
     cur_block_ = card_block[0];   // the head, the drafter and the main card's layers
+    if (moe_) {
+        const uint64_t block = core::cuda_malloc_bytes(blocks_[cur_block_].size);
+        const uint64_t free = before_weights > block ? before_weights - block : 0;
+        const auto placement = expert_plan(gg, g, o, free, (uint64_t) vram_reserve(req).mib << 20);
+        basalt::log::info("basalt qwen35", "after dense weights: %.2f GiB budget, %.2f GiB decode copies",
+                          (double) free / 1073741824.0, (double) placement.copies / 1073741824.0);
+        if (!plan_experts(path, g, want_mtp, placement.resident, err)) return false;
+    }
     w.out_norm = floats(gg, "output_norm.weight", H, err);
     if (!w.out_norm || !linear(gg, "output", g.n_vocab, H, w.head, err)) return false;
     const int AQ = g.n_head * g.head_dim, KV = g.n_kv * g.head_dim;
@@ -351,6 +364,7 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
         basalt::log::info("basalt qwen35", "layer split: %.2f GiB of layers %d-%d on CUDA%d", (double) peer_bytes_ / 1073741824.0, split_at_,
                           g.n_layers - 1, req.gpus.cards[1].device);
     o.host_embedding_bytes = embd_ ? embd_bytes : 0;
+    o.host_weight_bytes = layer_bytes_ * (g.n_layers + (int) want_mtp - resident_);
     o.gpu_weight_bytes = dev_bytes_ + peer_bytes_ + (embd_dev_ ? embd_bytes : 0);
     o.layer_end = split_at_;
     o.layer_bytes = layer_weights(gg, g.n_layers);
@@ -567,13 +581,13 @@ bool Loaded::moe_ffn(const GgufFile& gg, const dense::Geometry& g, const std::st
         !linear(gg, p + "ffn_down_shexp", H, g.n_ff, L.down, err))
         return false;
     L.router = bf16_concat(gg, p + "ffn_gate_inp.weight", (int64_t) g.moe_experts * H, p + "ffn_gate_inp_shexp.weight", H, err);
-    L.experts = experts_dev_ + (uint64_t) il * layer_bytes_;
+    L.experts = il < resident_ ? experts_dev_ + (uint64_t) il * layer_bytes_
+                               : experts_mapped_ + (uint64_t) (il - resident_) * layer_bytes_;
     return L.router != nullptr;
 }
 
-// every layer's routed experts (then the drafter layer's, when it runs) in one device allocation, read from the pack's
-// `experts` and `mtp/experts` sections in the start's pass
-bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, bool mtp, std::string& err) {
+// Place whole layers in device or mapped host memory. Both use the same router and NVFP4 kernels.
+bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, bool mtp, int resident, std::string& err) {
     core::ModelFile file;
     core::ModelSources srcs;
     if (!file.open(path, err)) return false;
@@ -586,24 +600,42 @@ bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, boo
               std::to_string((unsigned long long) main_bytes) + " (" + std::to_string((unsigned long long) layer_bytes_) + ")";
         return false;
     }
-    if (cudaMalloc((void**) &experts_dev_, main_bytes + mtp_bytes) != cudaSuccess) {
+    resident_ = resident;
+    const uint64_t gpu = layer_bytes_ * resident_, host = main_bytes + mtp_bytes - gpu;
+    if (gpu && cudaMalloc((void**) &experts_dev_, gpu) != cudaSuccess) {
         (void) cudaGetLastError();
-        err = "qwen35moe: out of device memory for " + std::to_string((unsigned long long) ((main_bytes + mtp_bytes) >> 20)) +
+        err = "qwen35moe: out of device memory for " + std::to_string((unsigned long long) (gpu >> 20)) +
               " MiB of experts";
         return false;
     }
+    if (host && (cudaHostAlloc((void**) &experts_host_, host, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+                 cudaHostGetDevicePointer((void**) &experts_mapped_, experts_host_, 0) != cudaSuccess)) {
+        (void) cudaGetLastError();
+        err = "qwen35moe: cannot map " + std::to_string((unsigned long long) (host >> 20)) + " MiB of expert RAM";
+        return false;
+    }
+    basalt::log::info("basalt qwen35", "routed experts: %d layers in VRAM, %d in mapped RAM (%.2f GiB)",
+                      resident_, g.n_layers + (int) mtp - resident_, (double) host / 1073741824.0);
     const auto add = [&](const core::FileRange& r, uint64_t at) {
-        core::LoadItem it;
-        it.file = plan_file_;
-        it.off = r.offset;
-        it.bytes = r.bytes;
-        it.dev = experts_dev_ + at;
-        cudaGetDevice(&it.device);
-        plan_.add(it);
+        for (uint64_t done = 0; done < r.bytes;) {
+            core::LoadItem it;
+            it.file = plan_file_;
+            it.off = r.offset + done;
+            it.bytes = r.bytes - done;
+            if (at + done < gpu) {
+                it.bytes = std::min(it.bytes, gpu - at - done);
+                it.dev = experts_dev_ + at + done;
+                cudaGetDevice(&it.device);
+            } else {
+                it.host = experts_host_ + (at + done - gpu);
+            }
+            plan_.add(it);
+            done += it.bytes;
+        }
     };
     add(srcs.experts, 0);
     if (mtp) add(srcs.mtp_experts, main_bytes);
-    dev_bytes_ += main_bytes + mtp_bytes;
+    dev_bytes_ += gpu;
     return true;
 }
 

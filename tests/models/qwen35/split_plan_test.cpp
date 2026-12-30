@@ -116,6 +116,14 @@ void cells() {
 }  // namespace
 
 int main() {
+    using basalt::models::qwen35::resident_expert_layers;
+    constexpr uint64_t layer = 256ull * 1769616;
+    constexpr uint64_t keep = 2ull << 30;
+    const uint64_t fit = basalt::core::cuda_malloc_bytes(19 * layer);
+    check(resident_expert_layers(40, layer, keep + fit, keep) == 19, "whole expert layers at a page boundary");
+    check(resident_expert_layers(40, layer, keep + fit - 1, keep) == 18, "one byte short spills one more layer");
+    check(resident_expert_layers(40, layer, keep - 1, keep) == 0, "no device room for experts");
+    check(resident_expert_layers(41, layer, 32ull << 30, keep) == 41, "resident stack with drafter");
     using basalt::models::qwen35::session_refusal;
     const auto why = session_refusal(1, 128, 1140ull << 20, 128ull << 20, 1152ull << 20);
     check(why.find("628 MiB short") != std::string::npos && why.find("max-running") == std::string::npos,

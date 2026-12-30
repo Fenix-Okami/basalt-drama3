@@ -2,11 +2,21 @@
 
 #include <cstdint>
 #include <string>
+#include "basalt/core/alloc_granule.hpp"
 
 namespace basalt::models::qwen35 {
 
+constexpr uint64_t kStartMargin = 512ull << 20;
+
+/// Keep only whole layers on the device, counting the allocator's last partial page.
+constexpr int resident_expert_layers(int layers, uint64_t bytes, uint64_t free, uint64_t keep) {
+    if (!bytes || free <= keep) return 0;
+    while (layers > 0 && core::cuda_malloc_bytes(bytes * (uint64_t) layers) > free - keep) --layers;
+    return layers;
+}
+
 inline std::string session_refusal(int sessions, int64_t context, uint64_t need, uint64_t reserve, uint64_t free) {
-    constexpr uint64_t margin = 512ull << 20;
+    constexpr uint64_t margin = kStartMargin;
     const uint64_t total = need + reserve + margin;
     if (total <= free) return {};
     const auto mib = [](uint64_t n) { return std::to_string((n + (1ull << 20) - 1) >> 20); };

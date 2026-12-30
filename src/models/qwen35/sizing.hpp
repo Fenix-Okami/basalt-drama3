@@ -15,6 +15,14 @@ bool block_meta(const GgufFile& gg, dense::BlockDrafter& d, int H, int n_layers,
 /// The device bytes a weight takes: its payload in its card's weight block, 256-byte aligned.
 uint64_t weight_bytes(const TensorInfo& t);
 
+struct ExpertPlan {
+    int resident;
+    uint64_t copies;
+};
+
+/// Room after the dense weights, before loading experts. Used by the dry run and the actual load.
+ExpertPlan expert_plan(const GgufFile& gg, const dense::Geometry& g, const dense::Options& o, uint64_t free, uint64_t reserve);
+
 /// Whether the load places tensor `name` on a card: the layers [lo, hi), and with lo == 0 the head and the drafter in use.
 bool on_card(const std::string& name, const dense::Options& o, int lo, int hi);
 
