@@ -79,11 +79,12 @@ private:
     static constexpr size_t kNoBlock = (size_t) -1;
     size_t reserve_block(const GgufFile& gg, const dense::Options& o, int lo, int hi, std::string& err);
     void* take(uint64_t bytes, const std::string& name, std::string& err);
-    void* upload(const GgufFile& gg, const TensorInfo& t, std::string& err);
-    void queue(const GgufFile& gg, const TensorInfo& t, void* dst);
+    void* upload(const GgufFile& gg, const TensorInfo& t, std::string& err, uint64_t skip = 0);
+    void queue(const GgufFile& gg, const TensorInfo& t, void* dst, uint64_t skip = 0);
     const float* floats(const GgufFile& gg, const std::string& name, int64_t elems, std::string& err);
     const uint16_t* bf16_pair(const GgufFile& gg, const std::string& a, const std::string& b, int64_t elems, std::string& err);
-    bool linear(const GgufFile& gg, const std::string& base, int64_t rows, int64_t cols, dense::Linear& l, std::string& err);
+    bool linear(const GgufFile& gg, const std::string& base, int64_t rows, int64_t cols, dense::Linear& l, std::string& err,
+                int64_t first = 0);
 
     model::ModelDesc desc_;
     dense::ModelPtr model_;

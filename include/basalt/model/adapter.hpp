@@ -150,6 +150,7 @@ struct LoadRequest {
     int64_t prompt_cache_every = 0;   ///< token interval for checkpoints inside a long prompt (0: off)
     bool reproducible = false;        ///< avoid placement decisions based on transfer completion times
     bool feature_rows = false;        ///< the caller runs single rows alone, no prompt chunk (dense::Session::features)
+    int head_first = 0;               ///< with feature_rows: the first vocabulary row it reads scores of, a multiple of 128
 };
 
 struct DecodeRequest {

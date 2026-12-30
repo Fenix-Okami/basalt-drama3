@@ -18,7 +18,7 @@
 
 namespace {
 constexpr int kHidden = 2048, kVocab = 252288, kEos = 248046, kStart = 248099, kCodes = 4096;
-// The final 8192 rows include EOS and all semantic codes, with the full head's FP8 reduction order.
+// The final 8192 rows of the head include EOS and all semantic codes. The card holds no others.
 constexpr int kRows = 8192, kFirst = kVocab - kRows;
 static_assert(kFirst <= kEos && kStart + kCodes <= kVocab);
 
@@ -126,6 +126,7 @@ extern "C" Drama3Session* drama3_open(const char* pack, int context, int device,
         req.kv = "fp16";
         req.kv_resident = context;  // one fixed cache, no prompt-chunk workspace
         req.feature_rows = true;
+        req.head_first = kFirst;
         check(adapter->start(req, session->started));
         session->decoder = dynamic_cast<dense::Session*>(session->started.sessions.at(0).get());
         require(session->decoder != nullptr, "expected a single dense decoder");
@@ -153,7 +154,6 @@ int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool
         batch.tokens = ids;
         batch.embeddings = rows;
         batch.hidden = hidden;
-        batch.head_first = kFirst;
         batch.logits[0] = {kEos - kFirst, 1, scores};
         batch.logits[1] = {kStart - kFirst, kCodes, scores + 1};
         batch.device = device;
