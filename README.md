@@ -1,26 +1,39 @@
 # basalt-drama3
 
 [Basalt](https://github.com/jesdga95/basalt) with one addition: offline text to speech with Fish Audio Drama 3 on one NVIDIA Blackwell
-GPU. The model is a single NVFP4 `.basalt` file. It holds the Qwen3.5 MoE backbone, the codebook decoder, the waveform codec
-and the tokenizer.
+GPU. One NVFP4 `.basalt` file holds the whole model. The most used experts stay in VRAM and the others in system RAM, so that a 16 GB
+card is enough. Built with Fish Audio.
 
 ```powershell
-python -m src.models.qwen35.drama3 --model Drama-3-NVFP4-Oct29.basalt --text "The sun is shining." --out sun.wav
+python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "The sun is shining." --out sun.wav
 ```
 
-The [Drama 3 guide](docs/models/drama-3.md) covers the build, the Python environment, converting Fish's release, voice samples,
-dialogue, streaming and the Python API. It has been built and tested on Windows with an RTX 5070 Ti only.
+Tested on Windows 11 with one RTX 5070 Ti (16 GB) at 300 W and a Ryzen 9 5900XT, and nowhere else:
 
-- **The model file is not in this repository.** Convert it from [Fish Audio's release](https://huggingface.co/fishaudio/drama-3)
-  with the included converter.
+| | |
+| --- | --- |
+| Speed | 84.7 audio frames a second, 3.9 times real time (median of 100 short takes) |
+| First sound of a stream | 0.31 s after the text, with the model loaded |
+| Words | 195 of 200 short takes transcribed back to their text, the other five by a second speech recognizer |
+| Needs | 23.84 GiB for the model file, 16.9 GiB of RAM for the experts, a Blackwell GPU |
+| Not measured | Sound quality against Fish's own runtime, Linux, other GPUs |
+
+How these were measured: [speed](docs/models/drama-3.md#speed), [speech checks](docs/precision/drama-3.md#speech-checks).
+
+| Page | |
+| --- | --- |
+| [Guide](docs/models/drama-3.md) | Set up, speak, dialogue, voices, streaming, Python, memory, speed, limits |
+| [Pack](docs/model-file/drama-3.md) | Convert Fish's release, what the file holds, how to check it |
+| [Precision](docs/precision/drama-3.md) | What is rounded, what was measured, what was not |
+| [What this fork changes](docs/fork.md) | Every difference from Basalt, what was tested, origins |
+
+- **You build and convert it yourself.** There is no download of the program or of the model file yet. Basalt's release archives and
+  container images do not include Drama 3.
 - **Two licenses apply.** The code is under Basalt's [MIT license](LICENSE). Drama 3 and files converted from it are under the Fish Audio
-  Community License, which limits commercial use and hosted services. Read the `LICENSE` file in Fish's release.
+  Community License, which limits commercial use and does not allow hosted services.
 - **It is a separate project.** The authors of Basalt and Fish Audio do not maintain or endorse it. Report Drama 3 problems here, not to them.
 
-Drama 3 needs a build with `-DBASALT_BUILD_DRAMA3=ON`. Basalt's own release archives and container images do not include it. The rest of
-this README is Basalt's.
-
-Built with Fish Audio.
+The rest of this README is Basalt's.
 
 ---
 

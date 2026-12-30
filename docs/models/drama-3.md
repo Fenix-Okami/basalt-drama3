@@ -1,135 +1,19 @@
-# Fish Audio Drama 3 on Basalt
+# Fish Audio Drama 3
 
 Built with Fish Audio.
 
-Run offline speech synthesis on one Blackwell GPU. The `.basalt` file holds the native Qwen3.5
-MoE backbone, the tokenizer, all 192 BF16 codebook decoder tensors, configuration, waveform
-codec, license and notice. After conversion the original checkpoint folder can stay offline.
-The speech command requires the Basalt library and the Fish Speech Python environment below.
-It has no chat server dependency.
+Fish Audio's text to speech model ([Hugging Face](https://huggingface.co/fishaudio/drama-3)): 35B parameters, about 3B active a
+token, up to 16 speakers in one text, voices from samples, 44.1 kHz mono. It runs offline on one Blackwell GPU through a command of its
+own or from Python. `basalt serve`, the web console and `basalt-bench` do not run it.
 
-## Synthesize
+It has been built and run on one machine only: Windows 11, an RTX 5070 Ti (16 GB), a Ryzen 9 5900XT and 64 GB of RAM. Read the
+[limits](#limits) first if you plan to depend on it.
 
-Run from the repository root in PowerShell with an idle GPU. Use new output filenames.
+## Set up
 
-```powershell
-$py = '..\Speech\envs\drama3\Scripts\python.exe'
-$pack = '..\Speech\models\Drama-3-NVFP4-Oct29.basalt'
-& $py -m src.models.qwen35.drama3 --model $pack --seed 42 `
-  --text "The sun is shining, and it's a beautiful day." --out .\sun.wav
-```
+**The pack.** One file of 23.84 GiB, not published. [Convert it](../model-file/drama-3.md#convert) from Fish's release.
 
-For several independent files, repeat `--text` and `--out` in order. This shares one load of the
-backbone and codebook decoder. Each text gets its own history and starts at the specified seed.
-The waveform codec stays loaded during generation so that the command can detect stalls.
-
-```powershell
-& $py -m src.models.qwen35.drama3 --model $pack `
-  --text 'Good morning.' --out .\morning.wav `
-  --text 'Good night.' --out .\night.wav
-```
-
-Within one text, Fish speaker tags `<|speaker:0|>` through `<|speaker:15|>` identify turns.
-Speaker changes start new chunks. Fish carries recent audio and text into the next prompt.
-Pair a tag with a voice sample as described below. The CLI and `SpeechSession` use Fish's reference
-sampler with temperature 1, top-p 1, no top-k cap and a main-token epsilon cutoff of 0.001.
-Repeated main-token draws use the most likely replacement. The sampler restricts residual
-codes to the codec's vocabulary.
-
-The default limit is 600 frames (about 28 seconds) per attempt. Set `--max-frames` or
-`SpeechSession(max_frames=...)` to any integer from 1 to 2048. If a chunk reaches the
-limit, ends without speech or contains four seconds of continuous near-silence, the
-generator discards that take and retries the chunk in two parts at the sentence
-boundary nearest its midpoint. A split must leave at least three letters or digits on
-each side, so short greetings keep their context. With no safe boundary the generator
-retries the chunk intact. Each part gets one attempt with its own reproducible seed.
-Only completed turns enter the history. If recovery fails, the error includes the request,
-chunk, seed and stop reason. No WAVs from that generation batch are written.
-
-The codec decodes the audio in pieces while the frames are generated, about one second at a time,
-so its VRAM use does not grow with the length of a take. After about five seconds, the decoder
-checks the last six seconds with every piece. It also checks each completed chunk before accepting it.
-The detector treats a 20 ms interval as quiet below 10% of the speech level, estimated
-from the loudest second. A deliberate long pause can trigger a retry. A faint take whose level
-hardly varies counts as noise without speech. Whispers vary and pass.
-
-Listen for long pauses and skipped words. The model can emit an end token after speaking
-only part of the text. Neither the CLI nor the session runs a speech recognizer.
-
-Each frame contains one semantic code and nine residual codes. The codec produces 2048 samples
-per frame at 44,100 Hz, mono PCM16. Divide the reported decode frames per second by 21.53
-to get the fraction of real time. Decode timing includes the waveform and the silence checks.
-Prompt processing, the last piece of the waveform, retries and startup take additional time.
-Use `Measure-Command` around the whole command for wall time.
-
-## Hear the speech while it is generated
-
-Add `--stream` to play each text on the default output while the rest is generated. It needs FFmpeg's `ffplay` on the
-PATH. Without it the command only writes the WAV files, which are the same either way.
-
-```powershell
-& $py -m src.models.qwen35.drama3 --model $pack --stream `
-  --text "The sun is shining, and it's a beautiful day." --out .\sun.wav
-```
-
-The first two pieces hold eight frames (0.37 seconds) and later ones up to a second. A take that fails has
-already been heard in part, so its retry repeats those words. The WAV holds only the accepted takes.
-
-## Experts on the processor
-
-When the experts don't all fit in VRAM, the processor computes most of the missing ones from system RAM while the GPU
-runs the others, instead of copying them all over PCIe. This helps when the processor reads RAM faster than the bus carries
-it. It keeps every core busy while speech is generated. `--no-cpu-experts`, or `cpu_experts=False` for `SpeechSession`,
-turns it off.
-
-The processor rounds its inputs to 8 bits, so a seed gives another take than on the GPU alone. The take also depends on
-which experts are in VRAM, so on the texts spoken before in the same session and on the free VRAM at the start, which other
-programs change. A command repeats its output only when the log shows the same number of experts in VRAM. Use
-`--no-cpu-experts` when a seed has to give the same take every time.
-
-## Speak with a sample's voice
-
-Pass a recording and the exact words spoken in it. Use a clean sample of one speaker, about 10 to
-30 seconds long, in WAV, FLAC or MP3 format. Use only voices you have permission to use.
-
-```powershell
-& $py -m src.models.qwen35.drama3 --model $pack `
-  --voice .\narrator.wav --voice-text 'The words spoken in the sample.' `
-  --text 'Good morning.' --out .\morning.wav
-```
-
-For a dialogue, repeat `--voice` and `--voice-text` in order and start each transcript with its
-speaker tag, such as `<|speaker:1|>`. A transcript without a tag belongs to speaker 0, as does
-untagged text. The codec's encoder reads the samples and leaves the GPU before the backbone loads.
-Samples count toward the prompt's 8192 rows, at 21.53 rows per second of audio plus the transcript.
-The backbone reads them once. Later prompts restore the state behind them.
-
-## Keep the model loaded between requests
-
-For text arriving one line at a time in a Python application, open a `SpeechSession` in the
-Fish environment. Each call finishes its WAV before returning. Use one caller at a time.
-
-```python
-from src.models.qwen35.drama3 import SpeechSession
-
-with SpeechSession("../Speech/models/Drama-3-NVFP4-Oct29.basalt") as speaker:
-    speaker.speak("Did you hear that?", "question.wav")
-    speaker.speak("It was just the wind.", "reply.wav")
-```
-
-The first call warms the CUDA graphs. The session reserves room for the waveform codec
-and a full dialogue prompt, so fewer experts may fit on the GPU. Each call resets
-the history and seed. Pass both speaker tags in one call to carry dialogue history.
-Pass `stream=function` to `speak` to receive each piece as soon as it is ready. The function gets mono PCM16 bytes at
-44,100 Hz. Generation waits until it returns, so it should only queue or forward them.
-For voices, pass `SpeechSession(path, voices=[("narrator.wav", "The words spoken in the sample.")])`.
-They stay fixed until the context exits, which releases the model and codec.
-
-## Windows build and runtime
-
-Start with the [build prerequisites](../building.md). These commands use Visual Studio 2026
-Build Tools, CUDA 13.5 and the release preset for SM120. Use the Visual Studio developer shell
-with CMake on the path.
+**The library.** Start with the [build prerequisites](../building.md). In a Visual Studio developer PowerShell with CUDA 13.5 and CMake:
 
 ```powershell
 cmake --preset release -DCMAKE_CUDA_ARCHITECTURES=120 -DBASALT_MODELS=qwen35moe `
@@ -138,13 +22,14 @@ cmake --build build --config Release --parallel 8 --target basalt-drama3 `
   qwen35_drama3_pack_test qwen35_drama3_session_test qwen35_moe_parity_test
 ```
 
-The command loads `bin\basalt-drama3.dll`. Keep the Fish Speech and converter environments
-separate. For a new speech environment on Windows x64, install the CUDA PyTorch wheels and
-the [pinned Fish source](https://github.com/fishaudio/fish-speech/tree/0f8a12e8a651062fdee9c33a894bdccd3a8513f1).
-Use the source tree because the runtime needs both the model modules and the DAC YAML file.
+This makes `bin\basalt-drama3.dll`. Basalt's release archives do not hold it.
+
+**The Python environment.** Fish's code builds the prompts and decodes the waveform. It needs its own environment, apart from the
+converter's, with CUDA PyTorch and the source tree of
+[one pinned revision](https://github.com/fishaudio/fish-speech/tree/0f8a12e8a651062fdee9c33a894bdccd3a8513f1):
 
 ```powershell
-$envDir = '..\Speech\envs\drama3'
+$envDir = '..\drama-3\env'
 $py = "$envDir\Scripts\python.exe"
 uv venv --python 3.12 $envDir
 $wheels = 'https://download.pytorch.org/whl/cu128'
@@ -157,117 +42,136 @@ Invoke-WebRequest "https://github.com/fishaudio/fish-speech/archive/$rev.zip" -O
 Expand-Archive -LiteralPath "$envDir\fish-speech.zip" -DestinationPath $envDir
 $source = (Resolve-Path "$envDir\fish-speech-$rev").Path
 [IO.File]::WriteAllText("$((Resolve-Path $envDir).Path)\Lib\site-packages\fish-speech-source.pth", $source)
-& $py -m src.models.qwen35.drama3 --help
 ```
 
-## Source checkpoint
+## Speak
 
-The converter accepts one source, [Fish Audio's own release](https://huggingface.co/fishaudio/drama-3/tree/9718202c34c295af2c12a665b715f2669797a2c3)
-with the weights of October 29, 2026. It has 256 routed experts per layer, eight of them active. The experts are
-stored as FP8 (E4M3 with one scale per 128 x 128 block) and the remaining tensors, including the audio decoder,
-as BF16. The 15 safetensors shards take 36.9 GiB and the codec another 1.87 GB.
-
-Fish's first release has the same tensor names and configuration but other weights. The converter tells them
-apart by a digest and refuses any other weights. It doesn't read community NVFP4 conversions. To move to a newer
-release, set its `NAME`, `REVISION` and `WEIGHTS_SHA256` in the [converter](../../tools/convert/checkpoint_drama3.py),
-then convert and test it. The error message shows the digest of the weights it found.
-
-## Stage and verify the release
-
-From the repository root in PowerShell, set `$dir` to a separate model directory. These commands use the Hugging Face
-CLI. They only download and hash files.
+From the repository root, with no other program using much VRAM:
 
 ```powershell
-$repo = 'fishaudio/drama-3'
-$rev = '9718202c34c295af2c12a665b715f2669797a2c3'
-$dir = '..\Speech\models\drama-3-fp8'
-hf download $repo --revision $rev --local-dir $dir --exclude '.gitattributes'
-hf cache verify $repo --revision $rev --local-dir $dir
+$py = '..\drama-3\env\Scripts\python.exe'
+$pack = 'models\Drama-3-NVFP4.basalt'
+& $py -m src.models.qwen35.drama3 --model $pack --text "The sun is shining, and it's a beautiful day." --out sun.wav
 ```
 
-Expect `checked=24`. That covers all 15 shards, the index, configuration, tokenizer, template and `codec.pth`.
-The CLI may report `.gitattributes` as missing and its own `.cache` files as extra. A hash mismatch or a missing
-checkpoint file needs investigation. The converter checks the pinned codec digest before copying it.
+| Option | |
+| --- | --- |
+| `--text`, `--out` | Repeat both, in order, to speak several texts with one load. An existing file is never overwritten. |
+| `--voice`, `--voice-text` | A recording to speak like and the exact words in it. Repeat both for several speakers. |
+| `--stream` | Also play the speech while it is generated. Needs FFmpeg's `ffplay` on the PATH. |
+| `--seed` | Default 42. Each text starts from it. |
+| `--no-cpu-experts` | Keep all work on the GPU, so that a seed always gives the same take. |
+| `--max-frames` | Limit of one attempt, 1 to 2048 frames, default 600 (28 s). |
 
-## Convert and test
+- **Dialogue:** start each turn with a tag, `<|speaker:0|>` to `<|speaker:15|>`. A new speaker starts a new chunk, and recent text and
+  audio carry over to the next one.
+- **Voices:** use a clean recording of one speaker, 10 to 30 s long, in WAV, FLAC or MP3. For a dialogue, start each `--voice-text`
+  with its speaker's tag; without one it belongs to speaker 0. Samples and text share a prompt of 8,192 rows, at 21.53 rows a
+  second of audio. Fish's license requires the consent of the person whose voice you imitate.
+- **Streaming:** the first two pieces hold 0.37 s each, later ones up to a second. The WAV is the same with and without it.
 
-The converter recognizes `fish_omni` in `config.json`. It checks the weights, geometry,
-special tokens, tower and codec. Use a separate converter environment with Basalt's locked
-dependencies. The dry run checks the checkpoint without writing a pack.
+### Failed takes
 
-```powershell
-uv sync --locked --group test --python 3.12
-$convert = '.\.venv\Scripts\python.exe'
-$dir = '..\Speech\models\drama-3-fp8'
-$pack = '..\Speech\models\Drama-3-NVFP4-Oct29.basalt'
-& $convert tools\convert\convert.py --checkpoint $dir --dry-run
-& $convert tools\convert\convert.py --checkpoint $dir --workers 6 --out $pack
-& $convert -m pytest -q tools\convert\test_checkpoint_drama3.py
+The model can fall silent or never stop, though none of the 200 takes [measured](../precision/drama-3.md#speech-checks) did. A
+take is dropped when it reaches the frame limit, ends without speech, holds only faint noise, or is quiet for more than 4 s. Quiet means
+under 10% of the speech level. The chunk is then spoken once more with another seed, in two parts where a sentence ends near its middle.
+If that fails too, the command stops with an error and writes none of its files. A stream has already played the dropped take, so its
+words are heard twice.
+
+Skipped or wrong words are not noticed. Listen to the result, or transcribe it.
+
+### From Python
+
+```python
+from src.models.qwen35.drama3 import SpeechSession
+
+with SpeechSession("models/Drama-3-NVFP4.basalt", voices=[("narrator.wav", "The words in the sample.")]) as speaker:
+    speaker.speak("Did you hear that?", "question.wav")
+    speaker.speak("It was just the wind.", "reply.wav", seed=7, stream=lambda pcm: None)
 ```
 
-Keep large weights outside Git. Allow disk space for the original checkpoint and another 23.84 GiB for the pack.
-The release has no `NOTICE` file, so the converter writes the attribution that the license requires into the pack.
+Run it in the Fish environment from the repository root. The model stays loaded until the block ends, for one caller at a time. Each call
+starts without history; pass a dialogue as one text. `voices`, `max_frames` and `cpu_experts` are set when the session opens. `stream`
+gets each piece as mono PCM16 bytes at 44,100 Hz, and generation waits until it returns.
 
-With `$py` pointing to the Fish environment, run the model tests on an idle GPU.
+## Architecture
+
+- **Backbone:** the `qwen35moe` stack of [Qwen3.6-35B-A3B](qwen36-35b-a3b.md): 40 layers (30 gated delta-net, 10 gated attention), width
+  2,048, 256 routed experts a layer, 8 used, plus a shared one. It draws the first code of each audio frame from 4,096, or the end.
+- **Codebook decoder:** 13 layers that draw the frame's other nine codes, as one CUDA graph, with kernels adapted from
+  [drama-rs](https://github.com/apiplant/drama-rs).
+- **Codec:** Fish's PyTorch code turns frames into sound, about a second at a time, while the next ones are generated. A frame is 2,048
+  samples, so 21.53 frames a second is real time.
+- **Interface:** [drama3.h](../../include/basalt/models/qwen35/drama3.h), adapted from
+  [Basalt-ERIS](https://github.com/Fenix-Okami/Basalt-ERIS/blob/ca446fdc06ad450278e8c765724c0efa10ccf607/docs/model-file/drama3.md).
+
+What each part computes in: [precision](../precision/drama-3.md).
+
+## Memory and cards
+
+- **RAM:** all experts, 16.9 GiB, page-locked, plus the Python runtime.
+- **VRAM:** the other weights, the codebook decoder and the codec come first. The rest holds copies of each layer's most used experts,
+  the same number for every layer: 101 of 256 on the 16 GB card with 14.7 GiB free at the start. One more a layer takes 68 MiB. The
+  start logs the number.
+- **Missing experts:** one that is used often enough is copied over PCIe in place of the least used copy. The processor computes the
+  others from RAM, on all its cores. Uses count half as much after 100 rows (32 with `--no-cpu-experts`), so the copies follow the text,
+  voice and language. Prompt rows run on the GPU alone, up to 512 together.
+- **Less VRAM:** with room for fewer than 8 experts a layer the GPU reads them over PCIe in place, which is much slower. If all fit, they
+  all stay in VRAM. Neither end was measured.
+- **One card, one text at a time.** No batching and no second GPU.
+
+## Speed
+
+RTX 5070 Ti at 300 W (driver 621.47), Ryzen 9 5900XT with DDR4-3600, PCIe 4.0 x16, Windows 11, revision `07f70c22c`, 101 of 256
+experts a layer in VRAM. One open Python session for each half of a column, in the order on, off, off, on:
+
+| | Processor's share on (default) | GPU only |
+| --- | ---: | ---: |
+| Short texts, frames/s | **84.7** (3.9x real time) | 76.9 (3.6x) |
+| Short texts, first piece of sound | 0.31 s | 0.33 s |
+| Short texts, text to WAV | 1.42 s for 4.4 s of speech | 1.58 s for 4.4 s |
+| 28 s passage, text to WAV | 7.8 and 8.0 s | 8.5 and 8.5 s |
+| Experts copied a row, computed by the processor | 24.0, 30.7 | 52.7, 0 |
+
+- **Short texts:** medians over 100 takes, the [ten texts](../precision/drama-3.md#speech-checks) with seeds 40 to 49, after one take to
+  warm up. Single takes ran at 66 to 91 frames/s.
+- **Frames/s** counts the codec and the silence checks, not the prompt, which takes about 0.2 s for a short text.
+- **Not in the table:** opening the session takes 16 s from an NVMe SSD. The first take of a session is slower, about 4 s for a text
+  that later takes 2 s, as the CUDA graphs are recorded then.
+- **The processor's share depends on the text and the machine.** Over 30 takes of six short English sentences it gained almost nothing,
+  76.4 against 75.7 frames/s. It needs a processor that reads RAM faster than the GPU does over PCIe.
+
+## Limits
+
+- **A seed repeats its take only with `--no-cpu-experts`.** The processor rounds activations to 8 bits, and which experts it gets depends
+  on the free VRAM and on the texts spoken before.
+- **Quality against Fish's own runtime is not measured**, nor scored by listeners: [what was checked](../precision/drama-3.md#speech-checks).
+- **Linux is not tested.** Neither is any other GPU, nor the DGX Spark.
+- **English, Spanish and Mandarin** are the only languages tried.
+- **Fish's inline cues** such as `[laughs]` reach the model unchanged but were not evaluated.
+- **License:** the model and any pack made from it are under the Fish Audio Community License. Among other terms, commercial use needs a
+  yearly revenue below USD 500,000, a hosted service needs a separate agreement, and the speech may not be used to train other speech
+  models. This is no legal advice: read `LICENSE` in the release or `license/LICENSE` in the pack.
+
+## Test
+
+With the pack and the Fish environment, on an idle GPU:
 
 ```powershell
 $env:BASALT_DRAMA3_PACK = (Resolve-Path $pack).Path
 $env:BASALT_DRAMA3_PYTHON = (Resolve-Path $py).Path
 ctest --test-dir build -C Release -R '^qwen35_drama3_' --no-tests=error --output-on-failure
+.\build\Release\qwen35_moe_parity_test.exe $pack 256
 ```
 
-The pack test checks the speech sections and geometry on the CPU. The native session test checks
-a known semantic prediction and agreement between token IDs, embeddings and cached steps on
-host and CUDA streams. The speech test checks recovery, Basalt's codebook decoder against
-Fish's with the same INT8 weights, and both WAV headers and lengths across reuse.
-Listen to the result or transcribe it separately to check the words.
+- `qwen35_drama3_pack_test`: the speech sections and the geometry, on the processor.
+- `qwen35_drama3_session_test`: a known first code, and bitwise agreement of token ids, embeddings, single rows and long prompts on host
+  and CUDA buffers.
+- `qwen35_drama3_speech_test`: retries, the codebook decoder against Fish's code, whole WAV files, and a kept voice against a fresh one.
+- `qwen35_moe_parity_test`: experts copied from RAM or computed by the processor against the same ones resident in VRAM.
 
-For recovery tests alone, leave `BASALT_DRAMA3_PACK` unset and use the Fish Python environment.
-The codebook decoder tests will be skipped.
+Without the two variables the first three are skipped. The retry tests alone need no pack:
 
 ```powershell
 & $py -B -m unittest discover -s tests/models/qwen35 -p drama3_reliability.py
 ```
-
-Run the routed expert test on an idle GPU. It compares single rows, whose experts are copied from
-mapped RAM as they are needed or computed by the processor, with a batch using the same experts already resident in VRAM.
-
-```powershell
-.\build\Release\qwen35_moe_parity_test.exe $pack 256
-```
-
-## Model interface
-
-The [converter](../../tools/convert/checkpoint_drama3.py) rounds every routed projection from FP8 to NVFP4. It keeps
-one FP32 scale per matrix and picks the UE4M3 scale with the least squared error for every 16 values. It writes
-them in Basalt's gate, up and down layout and adds 128 zero bytes per expert to reach the 1,769,616-byte
-stride. The backbone uses Q8_0 projections, BF16 token embeddings and an FP8 output head,
-of which the GPU holds the last 8192 rows, those of the end token and the audio codes.
-The [Qwen3.5 MoE engine](qwen36-35b-a3b.md) maps every expert in system RAM, 16.9 GiB in all. The VRAM
-left after the other weights is divided evenly between the layers, and each layer keeps copies
-of its most used experts there. When a row needs an expert that has no copy, the GPU copies it from
-RAM over the least used one, then runs the same W4A16 products. Up to 512 prompt rows go through a layer
-together, so that it copies each expert they use at most once, in several passes when they need more than
-it has room for. Their results are those of single rows. An expert's use counts half as much
-after 32 rows, so the copies follow the text, the voice and the language. The output does not
-depend on which experts have copies. Routing and copying stay inside the native CUDA graph. With the processor's share,
-the GPU only copies an expert whose use exceeds the least used one's by more than one row, with a half-life of 100 rows.
-It hands the others to Basalt's expert pool and waits for their results inside the same graph. Prompt rows run on the GPU alone. At exit
-the log gives the average number of experts copied for each row and computed by the processor. With room for fewer than eight
-experts a layer, the GPU reads them in place, which is much slower. If every expert fits in VRAM,
-they all stay there. Leave enough free RAM for the experts and the audio runtime.
-
-The [native API](../../include/basalt/models/qwen35/drama3.h) adapts the
-[Basalt-ERIS interface](https://github.com/Fenix-Okami/Basalt-ERIS/blob/ca446fdc06ad450278e8c765724c0efa10ccf607/docs/model-file/drama3.md).
-Each prefill resets the 40-layer hybrid decoder. It returns normalized 2048-wide hidden rows
-and the last row's 4097 logits, ordered as EOS followed by semantic IDs 248099 through 252194.
-Each step takes one embedding with audio feedback. The [speech command](../../src/models/qwen35/drama3.py)
-uses Fish's tokenizer and Basalt's codebook decoder to produce that feedback.
-
-The [codebook decoder](../../src/models/qwen35/drama3_tower.cu) draws the nine residual codes of a frame with 13
-layers, in one CUDA graph. Its layer kernels come from [drama-rs](https://github.com/apiplant/drama-rs). At load the
-command rounds the decoder's matrices from BF16 to INT8, with one FP16 scale for every 128 inputs, and keeps the 1024
-head rows that the codec has codes for. Fish's PyTorch code reads the prompt with the same weights and fills the same
-attention cache. The sampler follows Fish's reference rules, takes its noise from PyTorch's generator, so `--seed`
-applies, and checks the logits it draws from. The command verifies the embedded codec digest, loads weights only and
-uses the installed Fish configuration to decode PCM.
