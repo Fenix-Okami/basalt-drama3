@@ -46,7 +46,7 @@ using namespace session_detail;
 // The session's own window graphs gone (session.cpp).
 void drop_graphs(SessionState& st);
 
-/// One or more single-row windows for a prediction module. Supply host tokens or FP32 embeddings.
+/// The rows of a prediction module, each with the bits of a window of its own. Supply host tokens or FP32 embeddings.
 /// Return every normalized hidden row and up to two ranges of the last row's resident FP8 head.
 struct FeatureRows {
     int64_t pos = 0;
@@ -59,6 +59,9 @@ struct FeatureRows {
     bool device = false;    ///< all floats in device memory, ordered on the caller's CUDA stream
     void* stream = nullptr;
 };
+
+/// Runs rows [at, at + T) of `rows`, 2 to kFeatureRows of them, and leaves the last one normed in the window's xq.
+bool forward_features(Model& m, SessionState& st, const FeatureRows& rows, int at, int T, std::string& err);
 
 class Session final : public model::BatchSession {
 public:

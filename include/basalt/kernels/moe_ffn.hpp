@@ -66,6 +66,17 @@ struct ExpertCopies {
 /// dependent (pdl.hpp); the launch after it goes plain, since a product may read its weights before its pdl_wait.
 void keep_experts(const int32_t* idx, int pairs, const KeptExperts& k, const ExpertCopies& c, void* stream);
 
+/// The experts of many rows' choices idx [rows][used], which may be more than the card keeps, in passes 0, 1, ... Each pass
+/// brings up to `most` of those left to the card (pass 0 as many as have a slot no row needs), those with the lowest scores
+/// first and over those with the lowest scores, and sets now [n_expert] to the addresses of the pass's experts, 0 for the
+/// others (moe_plan leaves them out). Every expert has its pass within load_passes. The scores count as after keep_experts
+/// (or, with `share`, share_experts) of each row. left [n_expert] is the passes' own. The launch after it goes plain.
+constexpr int load_passes(int experts, int slots, int most) {
+    return 1 + (experts > slots ? (experts - slots + most - 1) / most : 0);
+}
+void load_experts(const int32_t* idx, int rows, int used, int pass, int most, bool share, const KeptExperts& k, const ExpertCopies& c,
+                  int32_t* left, unsigned long long* now, void* stream);
+
 /// The words of a hand-off to the host's processor, in mapped memory. The host answers a changed `ring` by storing it in `done`.
 struct HostBell {
     const uint8_t* home = nullptr;               // the experts' (KeptExperts::home)

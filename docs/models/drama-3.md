@@ -244,11 +244,13 @@ of which the GPU holds the last 8192 rows, those of the end token and the audio 
 The [Qwen3.5 MoE engine](qwen36-35b-a3b.md) maps every expert in system RAM, 16.9 GiB in all. The VRAM
 left after the other weights is divided evenly between the layers, and each layer keeps copies
 of its most used experts there. When a row needs an expert that has no copy, the GPU copies it from
-RAM over the least used one, then runs the same W4A16 products. An expert's use counts half as much
+RAM over the least used one, then runs the same W4A16 products. Up to 512 prompt rows go through a layer
+together, so that it copies each expert they use at most once, in several passes when they need more than
+it has room for. Their results are those of single rows. An expert's use counts half as much
 after 32 rows, so the copies follow the text, the voice and the language. The output does not
 depend on which experts have copies. Routing and copying stay inside the native CUDA graph. With `--cpu-experts`,
 the GPU only copies an expert whose use exceeds the least used one's by more than one row, with a half-life of 100 rows.
-It hands the others to Basalt's expert pool and waits for their results inside the same graph. At exit
+It hands the others to Basalt's expert pool and waits for their results inside the same graph. Prompt rows run on the GPU alone. At exit
 the log gives the average number of experts copied for each row and computed by the processor. With room for fewer than eight
 experts a layer, the GPU reads them in place, which is much slower. If every expert fits in VRAM,
 they all stay there. Leave enough free RAM for the experts and the audio runtime.

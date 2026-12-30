@@ -190,6 +190,7 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     // There, and with --kv-resident, every slot holds its whole context from start: --kv-pool full|N is met already
     o.kv_pool = req.gpus.mode != program::GpuMode::Split && o.kv_resident == 0;
     o.kv_floor = o.kv_pool ? req.kv_floor : 0;
+    o.feature_rows = req.feature_rows;
     o.head_first = req.head_first;
     if (!o.kv_pool && req.kv_floor != 0)
         basalt::log::info("basalt qwen35", "--kv-pool %s: with %s every slot's cells for the whole --max-context are allocated at start and "
