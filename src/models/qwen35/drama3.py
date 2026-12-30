@@ -1,4 +1,4 @@
-"""Offline Drama 3 synthesis. The native Qwen stack supplies Fish's codebook decoder with each hidden row."""
+"""Offline Drama 3 synthesis. Basalt draws the audio frames, Fish's code builds the prompts and decodes the waveform."""
 from __future__ import annotations
 
 import argparse
@@ -22,12 +22,13 @@ from fish_speech.models.text2semantic.fish_omni.chunking import (
 )
 from fish_speech.models.text2semantic.fish_omni.config import FishOmniConfig
 from fish_speech.models.text2semantic.fish_omni.generate import (
-    DRAMA3_GRAPH_KV_BUCKETS, DRAMA3_MAX_PROMPT_ROWS, Drama3PromptTooLongError, build_drama3_prompt, ensure_drama3_caches,
+    DRAMA3_MAX_PROMPT_ROWS, Drama3PromptTooLongError, build_drama3_prompt, ensure_drama3_caches,
     SPEAKER_TAG_PATTERN, generate_drama3, validate_drama3_text,
 )
 from fish_speech.models.text2semantic.fish_omni.model import FishOmniModel
 from fish_speech.models.text2semantic.fish_omni.tower import (
-    RAS_WINDOW_FRAMES, RESIDUAL_CODEBOOK_SIZE, FishOmniAudioDecoder, load_audio_decoder_weights,
+    RAS_WINDOW_FRAMES, REFERENCE_EPSILON_CUTOFF, RESIDUAL_CODEBOOK_SIZE, FishOmniAudioDecoder,
+    load_audio_decoder_weights,
 )
 from safetensors.torch import load
 from tokenizers import Tokenizer
@@ -51,6 +52,11 @@ def _library():
     lib.drama3_prefill_embeddings_cuda.argtypes = (ptr, ptr, ct.c_int, ptr, ptr, ptr)
     lib.drama3_step_cuda.argtypes = (ptr, ptr, ct.c_int, ptr, ptr, ptr)
     lib.drama3_keep.argtypes = lib.drama3_rewind.argtypes = (ptr,)
+    lib.drama3_tower_open.argtypes = (ptr, ct.c_int)
+    lib.drama3_tower_open.restype = ptr
+    lib.drama3_tower_close.argtypes = (ptr,)
+    lib.drama3_tower_close.restype = None
+    lib.drama3_tower_step.argtypes = (ptr, ptr, ptr)
     return lib
 
 
@@ -81,8 +87,7 @@ class Backbone(torch.nn.Module):
             raise ValueError("invalid token embedding")
         data = np.memmap(path, mode="c", dtype="<u2", offset=start + info["offset"], shape=(252288, 2048))
         self.table = torch.nn.Embedding.from_pretrained(torch.from_numpy(data).view(self.dtype))
-        self.scores = torch.empty(4097, device=device)
-        self.logits = torch.full((1, cfg.text.vocab_size), -torch.inf, device=device)
+        self.scores = torch.empty(1, 4097, device=device)
 
     def embed(self, ids):
         return self.table(ids.cpu()).to(self.device)
@@ -131,73 +136,128 @@ class Backbone(torch.nn.Module):
         if self.decode_start is None:
             torch.cuda.current_stream(self.device).synchronize()
             self.decode_start = time.perf_counter()
-        # The C API already scored this row. Restore the vocabulary indices Fish samples from.
-        self.logits[0, self.cfg.eos_token_id] = self.scores[0]
-        self.logits[0, self.cfg.semantic_start_token_id:self.cfg.semantic_end_token_id + 1] = self.scores[1:]
-        return self.logits
+        return self.scores   # the C API already scored this row, EOS first
+
+
+class _Q8(torch.nn.Module):
+    """A linear layer in INT8, symmetric with one FP16 scale for every 128 inputs."""
+
+    def __init__(self, weight):
+        super().__init__()
+        groups = weight.float().unflatten(-1, (-1, 128))
+        scales = (groups.abs().amax(-1) / 127).half()
+        codes = (groups / scales.float().clamp(min=1e-12)[..., None]).round().clamp(-127, 127)
+        self.register_buffer("codes", codes.to(torch.int8).flatten(-2))
+        self.register_buffer("scales", scales)
+
+    @property
+    def weight(self):
+        out = torch.empty(self.codes.shape, dtype=torch.bfloat16, device=self.codes.device)
+        torch.mul(self.codes.unflatten(-1, (-1, 128)), self.scales[..., None], out=out.unflatten(-1, (-1, 128)))
+        return out
+
+    def forward(self, x):
+        return torch.nn.functional.linear(x, self.weight)
+
+
+class _Weights(ct.Structure):
+    _fields_ = [("codes", ct.c_void_p), ("scales", ct.c_void_p)]
+
+
+class _Layer(ct.Structure):
+    _fields_ = [(name, _Weights) for name in ("join", "qkv", "out", "gate", "up", "down", "head")] + [
+        (name, ct.c_void_p) for name in (
+            "embedding", "embedding_norm", "hidden_norm", "attention_norm", "query_norm", "key_norm", "ffn_norm",
+            "output_norm", "keys", "values")]
+
+
+class _Tower(ct.Structure):
+    _fields_ = [("layers", _Layer * 13), ("codebooks", ct.c_void_p), ("frequencies", ct.c_void_p),
+                ("capacity", ct.c_int)] + [(name, ct.c_void_p) for name in ("hidden", "scores", "noise", "state")]
 
 
 class CodebookDecoder(FishOmniAudioDecoder):
-    """Capture Fish's audio tower independently of the native decoder's CUDA stream and graphs."""
+    """Fish's audio tower with INT8 weights. Fish's code reads the prompt, Basalt draws the frames."""
 
     pause_check = None
+    handle = None
+
+    def quantize(self):
+        cfg = self.config
+        shape = (cfg.dim, cfg.intermediate_size, cfg.n_head, cfg.n_local_heads, cfg.head_dim, cfg.rotary_dim,
+                 cfg.vocab_size, cfg.num_codebooks, len(self.shared_layers), cfg.vq_backbone_codebooks, cfg.norm_eps)
+        if shape != (2048, 6144, 16, 2, 256, 64, 4096, 10, 4, 1, 1e-6):
+            raise ValueError("unexpected Drama 3 codebook decoder")
+        for layer in (*self.shared_layers, *self.residual_layers):
+            block = layer.transformer_layer
+            for module, name in ((layer, "eh_proj"), (block.attention, "wqkv"), (block.attention, "wo"),
+                                 (block.feed_forward, "w1"), (block.feed_forward, "w2"), (block.feed_forward, "w3")):
+                setattr(module, name, _Q8(getattr(module, name).weight))
+        # Reference sampling never draws the other rows.
+        for i, head in enumerate(self.codebook_heads):
+            self.codebook_heads[i] = _Q8(head.weight[:RESIDUAL_CODEBOOK_SIZE])
 
     def setup_caches(self, max_seq_len):
-        self.graphs = {}
-        self.capacity = max_seq_len
         super().setup_caches(max_seq_len)
+        self.close()
+        self.hidden = torch.empty(1, 2048, device=self.device)
+        self.scores = torch.empty(1, 4097, device=self.device)
+        self.noise = torch.empty(4097 + 9 * RESIDUAL_CODEBOOK_SIZE, device=self.device)
+        self.state = torch.empty(1 + 11 + RAS_WINDOW_FRAMES, dtype=torch.int32, device=self.device)
+        width = self.config.rotary_dim
+        self.frequencies = self.config.rope_base ** (
+            -torch.arange(0, width, 2, device=self.device, dtype=torch.float32) / width)
+        self.norms = []
 
-    def _capture(self, length, args, sampling):
-        step = super().decode_step
-        layers = (*self.shared_layers, *self.residual_layers)
-        inputs = tuple(x.clone() for x in args)
-        # Warm up the sampler on this position without consuming any of the utterance's random draws.
-        stream = torch.cuda.Stream(device=self.device)
-        current = torch.cuda.current_stream(self.device)
-        stream.wait_stream(current)
-        with torch.random.fork_rng(devices=[self.device]), torch.cuda.stream(stream):
-            step(*inputs, **sampling)
-        current.wait_stream(stream)
-        graph = torch.cuda.CUDAGraph()
-        # Fish's eager sampler checks each head with a separate host wait. Capture all checks
-        # on the device and read a single status after replay, excluding masked vocabulary rows.
-        checks = []
+        def weights(module):
+            return _Weights(module.codes.data_ptr(), module.scales.data_ptr())
 
-        def check_head(module, args, output):
-            checks.append(torch.isfinite(output).all())
+        def norm(module):
+            self.norms.append(1 + module.weight.float())
+            return self.norms[-1].data_ptr()
 
-        hooks = [head.register_forward_hook(check_head) for head in self.codebook_heads]
-        try:
-            for layer in layers:
-                layer.transformer_layer.attention.static_kv_len = length
-            with torch.cuda.graph(graph, stream=stream):
-                checks.append(torch.isfinite(inputs[0][:, self.main_candidates]).all())
-                frame = step(*inputs, **sampling, check_finite=False)
-                finite = torch.stack(checks).all()
-        finally:
-            for hook in hooks:
-                hook.remove()
-            for layer in layers:
-                layer.transformer_layer.attention.static_kv_len = None
-        return graph, inputs, frame, finite
+        spec = _Tower(codebooks=self.codebook_embeddings.weight.data_ptr(), frequencies=self.frequencies.data_ptr(),
+                      capacity=max_seq_len, hidden=self.hidden.data_ptr(), scores=self.scores.data_ptr(),
+                      noise=self.noise.data_ptr(), state=self.state.data_ptr())
+        heads = [_Weights()] * len(self.shared_layers) + [weights(head) for head in self.codebook_heads]
+        for i, (layer, head) in enumerate(zip((*self.shared_layers, *self.residual_layers), heads, strict=True)):
+            block = layer.transformer_layer
+            attention, ffn = block.attention, block.feed_forward
+            embedding = layer.semantic_embedding if layer.shared else layer.codebook_embedding
+            spec.layers[i] = _Layer(
+                weights(layer.eh_proj), weights(attention.wqkv), weights(attention.wo), weights(ffn.w1),
+                weights(ffn.w3), weights(ffn.w2), head, embedding.weight.data_ptr(), norm(layer.enorm),
+                norm(layer.hnorm), norm(block.attention_norm), norm(attention.q_norm), norm(attention.k_norm),
+                norm(block.ffn_norm), norm(layer.final_layernorm), attention.k_cache.data_ptr(),
+                attention.v_cache.data_ptr())
+        # The recorded graph reads these addresses. Write the arrays above in place.
+        self.lib = _library()
+        self.handle = self.lib.drama3_tower_open(ct.byref(spec), self.device.index)
+        if not self.handle:
+            raise RuntimeError(self.lib.drama3_error().decode())
 
-    def decode_step(self, logits, hidden, positions, frames, history, *, temperature, top_k, top_p, epsilon_cutoff=0.0):
+    def close(self):
+        if self.handle:
+            self.lib.drama3_tower_close(self.handle)
+            self.handle = None
+
+    def decode_step(self, scores, hidden, positions, frames, history, *, temperature, top_k, top_p, epsilon_cutoff=0.0):
+        """Return the next frame on the host."""
+        if (temperature, top_k, top_p, epsilon_cutoff) != (1.0, 0, 1.0, REFERENCE_EPSILON_CUTOFF):
+            raise ValueError("expected Fish's reference sampling settings")
         if self.pause_check is not None:
             self.pause_check.observe(frames)
-        length = min(self.capacity, next(n for n in DRAMA3_GRAPH_KV_BUCKETS if n >= len(history)))
         window = history[-RAS_WINDOW_FRAMES:]
-        args = (logits, hidden, positions, frames, window)
-        key = (length, len(window), self.reference_sampling, temperature, top_k, top_p, epsilon_cutoff)
-        if key not in self.graphs:
-            sampling = dict(temperature=temperature, top_k=top_k, top_p=top_p, epsilon_cutoff=epsilon_cutoff)
-            self.graphs[key] = self._capture(length, args, sampling)
-        graph, inputs, frame, finite = self.graphs[key]
-        for dst, src in zip(inputs, args):
-            dst.copy_(src)
-        graph.replay()
-        if not finite.item():
-            raise FloatingPointError("non-finite logits during audio decoding")
-        return frame.clone()
+        self.hidden.copy_(hidden)
+        self.scores.copy_(scores)
+        self.noise.exponential_()
+        self.state.fill_(-1)
+        torch.cat((positions, frames[0], window), out=self.state[:12 + len(window)])
+        frame = torch.empty((1, 11), dtype=torch.int32)
+        stream = torch.cuda.current_stream(self.device).cuda_stream
+        if self.lib.drama3_tower_step(self.handle, frame.data_ptr(), stream):
+            raise RuntimeError(self.lib.drama3_error().decode())
+        return frame.long()
 
 
 def _prompt(chunk, tokenizer, cfg, history, voices=()):
@@ -370,11 +430,10 @@ def _job(text, cfg, tokenizer, voices=()):
 def _tower(pack, cfg, device):
     with torch.device("meta"):
         tower = CodebookDecoder(cfg, dtype=torch.bfloat16)
-    # Fish's reference sampler applies the main-token epsilon cutoff and masks
-    # invalid residual codes. Only the replacement for repeated draws is greedy.
-    tower.reference_sampling = "argmax"
+    tower.reference_sampling = "argmax"   # the sampler that Basalt's tower implements
     tower.to_empty(device=device)
     load_audio_decoder_weights(tower, load(_checked(pack, "fish/tower.safetensors")).items())
+    tower.quantize()
     return tower.eval()
 
 
@@ -386,9 +445,14 @@ def _open_model(pack, cfg, tokenizer, capacity, device, keep=False):
     try:
         ensure_drama3_caches(model, capacity)
     except BaseException:
-        backbone.close()
+        _close(model)
         raise
     return model
+
+
+def _close(model):
+    model.audio_decoder.close()
+    model.backbone.close()
 
 
 def _render_batch(pack, texts, limit, seed, device, voices=()):
@@ -403,7 +467,7 @@ def _render_batch(pack, texts, limit, seed, device, voices=()):
         return [_utterance(model, codec, chunks, first, limit, seed, i, voices)
                 for i, (chunks, first) in enumerate(jobs, 1)], codec.sample_rate, codec.frame_length
     finally:
-        model.backbone.close()
+        _close(model)
 
 
 def _sample(path, sample_rate):
@@ -505,7 +569,7 @@ class SpeechSession:
         _write_batch([parts], [out], self.codec.sample_rate, self.codec.frame_length)
 
     def __exit__(self, *exc):
-        self.model.backbone.close()
+        _close(self.model)
         self.model = self.codec = None
         torch.cuda.empty_cache()
 

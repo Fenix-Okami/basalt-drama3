@@ -1,4 +1,4 @@
-// The Drama 3 semantic-token and embedding boundary. Audio modules live in the caller.
+// The Drama 3 semantic-token and embedding boundary, and the codebook tower's C interface.
 #include "basalt/models/qwen35/drama3.h"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/cuda_cc.hpp"
@@ -7,6 +7,7 @@
 #include "basalt/log.hpp"
 #include "dense/session_internal.hpp"
 #include "models/qwen35/adapter.hpp"
+#include "models/qwen35/drama3_tower.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -76,6 +77,11 @@ struct Drama3Session {
     uint64_t rows = 0;
     int kept = 0;   // the position of `state`, 0 without one
     std::vector<uint8_t> state;
+};
+
+struct Drama3Tower {
+    int device;
+    basalt::models::qwen35::CodebookTower tower;
 };
 
 extern "C" const char* drama3_error(void) { return last_error; }
@@ -206,5 +212,27 @@ extern "C" void drama3_close(Drama3Session* h) {
     if (h->rows > 0 && h->decoder->expert_copies(copies).ok())
         basalt::log::info("basalt drama3", "%llu rows, %.1f experts a row copied from RAM to the card",
                           (unsigned long long) h->rows, (double) copies / (double) h->rows);
+    delete h;
+}
+extern "C" Drama3Tower* drama3_tower_open(const Drama3TowerSpec* spec, int device) {
+    Drama3Tower* result = nullptr;
+    checked([&] {
+        require(spec && spec->capacity > 0 && device >= 0, "expected a tower, positive capacity and CUDA ordinal");
+        const basalt::core::OnDevice on(device);
+        check_device(device);
+        result = new Drama3Tower{device, basalt::models::qwen35::CodebookTower(*spec)};
+    });
+    return result;
+}
+extern "C" int drama3_tower_step(Drama3Tower* h, int32_t* frame, void* stream) {
+    return checked([&] {
+        require(h && frame, "missing tower or frame");
+        const basalt::core::OnDevice on(h->device);
+        h->tower.step(frame, static_cast<cudaStream_t>(stream));
+    });
+}
+extern "C" void drama3_tower_close(Drama3Tower* h) {
+    if (!h) return;
+    const basalt::core::OnDevice on(h->device);
     delete h;
 }
