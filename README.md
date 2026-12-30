@@ -1,9 +1,28 @@
 # basalt-drama3
 
-Basalt with one addition: text to speech with [Fish Audio Drama 3](docs/models/drama-3.md) from a single NVFP4 `.basalt` file.
-Everything else is [Basalt](https://github.com/jesdga95/basalt) as published by its authors.
+[Basalt](https://github.com/jesdga95/basalt) with one addition: offline text to speech with Fish Audio Drama 3 on one NVIDIA Blackwell
+GPU. The model is a single NVFP4 `.basalt` file. It holds the Qwen3.5 MoE backbone, the codebook decoder, the waveform codec
+and the tokenizer.
+
+```powershell
+python -m src.models.qwen35.drama3 --model Drama-3-NVFP4-Oct29.basalt --text "The sun is shining." --out sun.wav
+```
+
+The [Drama 3 guide](docs/models/drama-3.md) covers the build, the Python environment, converting Fish's release, voice samples,
+dialogue, streaming and the Python API. It has been built and tested on Windows with an RTX 5070 Ti only.
+
+- **The model file is not in this repository.** Convert it from [Fish Audio's release](https://huggingface.co/fishaudio/drama-3)
+  with the included converter.
+- **Two licenses apply.** The code is under Basalt's [MIT license](LICENSE). Drama 3 and files converted from it are under the Fish Audio
+  Community License, which limits commercial use and hosted services. Read the `LICENSE` file in Fish's release.
+- **It is a separate project.** The authors of Basalt and Fish Audio do not maintain or endorse it. Report Drama 3 problems here, not to them.
+
+Drama 3 needs a build with `-DBASALT_BUILD_DRAMA3=ON`. Basalt's own release archives and container images do not include it. The rest of
+this README is Basalt's.
 
 Built with Fish Audio.
+
+---
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
 
