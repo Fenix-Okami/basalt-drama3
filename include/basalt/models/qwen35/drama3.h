@@ -9,8 +9,9 @@ extern "C" {
 
 typedef struct Drama3Session Drama3Session;
 
-// UTF-8 pack path, context in rows and CUDA device ordinal. Null on failure.
-Drama3Session* drama3_open(const char* pack, int context, int device);
+// UTF-8 pack path, context in rows and CUDA device ordinal. With cpu_experts, the processor computes most of the experts
+// that have no copy in VRAM. The results then depend on which ones have, so on the VRAM and the rows before. Null on failure.
+Drama3Session* drama3_open(const char* pack, int context, int device, int cpu_experts);
 void drama3_close(Drama3Session* session);
 // Thread-local, valid until the next open, prefill or step on this thread.
 const char* drama3_error(void);

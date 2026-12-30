@@ -543,12 +543,12 @@ endif()
 if(BASALT_MODEL_QWEN35 OR BASALT_MODEL_QWEN35MOE)
 # The shared dense stack (hybrid GDN / gated attention layers, dense FFN) and the model built on it; qwen35 is its
 # only model, so the stack is built with it
-add_library(dense STATIC src/dense/model.cpp src/dense/model_planes.cpp src/dense/forward.cpp
+add_library(dense STATIC src/dense/model.cpp src/dense/model_planes.cpp src/dense/forward.cpp src/dense/host_experts.cpp
   src/dense/forward_batch.cpp src/dense/forward_chunk.cpp src/dense/forward_draft.cpp src/dense/session.cpp
   src/dense/session_decode.cpp src/dense/session_draft.cpp src/dense/session_prompt.cpp src/dense/session_state.cpp
   src/dense/stage.cpp src/dense/stage_chain.cpp src/dense/stage_prompt_split.cpp)
 target_include_directories(dense PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
-target_link_libraries(dense PUBLIC model session_core kernels window_gemm mmq prefill_fp4 prefill_fp8 core warnings ${_gpu_runtime_target})
+target_link_libraries(dense PUBLIC model session_core kernels kernels_cpu window_gemm mmq prefill_fp4 prefill_fp8 core warnings ${_gpu_runtime_target})
 add_library(model_qwen35 STATIC src/models/qwen35/adapter.cpp src/models/qwen35/block_meta.cpp src/models/qwen35/loaded.cpp src/models/qwen35/memory_plan.cpp)
 target_include_directories(model_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
 target_link_libraries(model_qwen35 PUBLIC model tokenizer dense core ${_gpu_runtime_target})
@@ -604,6 +604,7 @@ if(BUILD_TESTING)
     # a qwen35moe pack's routed experts: the per-pair INT8 kernels against the grouped FP4 products and a host reference (a pack:
     # argument; skipped without)
     add_executable(qwen35_moe_parity_test tests/models/qwen35/moe_parity_test.cpp)
+    target_include_directories(qwen35_moe_parity_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(qwen35_moe_parity_test PRIVATE dense ${_gpu_runtime_target})
     basalt_gpu_test(NAME qwen35_moe_parity_test COMMAND qwen35_moe_parity_test)
     set_tests_properties(qwen35_moe_parity_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)

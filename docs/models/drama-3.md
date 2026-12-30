@@ -73,6 +73,17 @@ PATH. Without it the command only writes the WAV files, which are the same eithe
 The audio comes in pieces of eight frames (0.37 seconds). A take that fails has already been heard in part, so its
 retry repeats those words. The WAV holds only the accepted takes.
 
+## Let the processor compute experts
+
+Add `--cpu-experts`, or pass `cpu_experts=True` to `SpeechSession`, when the experts don't all fit in VRAM. The processor
+then computes most of the missing ones from system RAM while the GPU runs the others, instead of copying them all over
+PCIe. It helps when the processor reads RAM faster than the bus carries it. It keeps every core busy while speech is generated.
+
+The processor rounds its inputs to 8 bits, so a seed gives another take than without the option. The take also depends on
+which experts are in VRAM, so on the texts spoken before in the same session and on the free VRAM at the start, which other
+programs change. A command repeats its output only when the log shows the same number of experts in VRAM. Leave the option
+out when a seed has to give the same take every time.
+
 ## Speak with a sample's voice
 
 Pass a recording and the exact words spoken in it. Use a clean sample of one speaker, about 10 to
@@ -216,7 +227,7 @@ The codebook decoder tests will be skipped.
 ```
 
 Run the routed expert test on an idle GPU. It compares single rows, whose experts are copied from
-mapped RAM as they are needed, with a batch using the same experts already resident in VRAM.
+mapped RAM as they are needed or computed by the processor, with a batch using the same experts already resident in VRAM.
 
 ```powershell
 .\build\Release\qwen35_moe_parity_test.exe $pack 256
@@ -233,8 +244,10 @@ left after the other weights is divided evenly between the layers, and each laye
 of its most used experts there. When a row needs an expert that has no copy, the GPU copies it from
 RAM over the least used one, then runs the same W4A16 products. An expert's use counts half as much
 after 32 rows, so the copies follow the text, the voice and the language. The output does not
-depend on which experts have copies. Routing and copying stay inside the native CUDA graph. At exit
-the log gives the average number of experts copied for each row. With room for fewer than eight
+depend on which experts have copies. Routing and copying stay inside the native CUDA graph. With `--cpu-experts`,
+the GPU only copies an expert whose use exceeds the least used one's by more than one row, with a half-life of 100 rows.
+It hands the others to Basalt's expert pool and waits for their results inside the same graph. At exit
+the log gives the average number of experts copied for each row and computed by the processor. With room for fewer than eight
 experts a layer, the GPU reads them in place, which is much slower. If every expert fits in VRAM,
 they all stay there. Leave enough free RAM for the experts and the audio runtime.
 

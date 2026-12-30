@@ -3,6 +3,7 @@
 
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/cell_copy.hpp"
+#include "host_experts.hpp"
 #include "internal.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
@@ -167,15 +168,16 @@ public:
     Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override;
     Result copy_logits(int row, float* out) override;
-    /// Dedicate the session to one-row feature windows.
-    Result prepare_features();
+    /// Dedicate the session to one-row feature windows. `share`: the CPU computes the experts that aren't worth a copy
+    /// where layers keep their most used ones on the card (Layer::expert_slots).
+    Result prepare_features(bool share = false);
     Result features(const FeatureRows& rows);
     /// The recurrent state after the first `pos` feature rows, the last ones read. Their KV cells stay in place.
     Result keep_features(int64_t pos, std::vector<uint8_t>& state);
     /// Back to a kept state. Its rows' KV cells must still be the ones it was kept with.
     Result rewind_features(const std::vector<uint8_t>& state);
-    /// Experts copied from host memory to the card since prepare_features (Layer::expert_slots).
-    Result expert_copies(uint64_t& n);
+    /// Experts copied from host memory to the card, and computed by the CPU, since prepare_features.
+    Result expert_use(uint64_t& copied, uint64_t& computed);
     bool weight_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     std::string info_words() const override;
     int64_t disk_min_tokens() const override { return 4096; }
@@ -242,6 +244,7 @@ private:
     size_t d_hist_cap_ = 0;
     std::vector<int> lp_scratch_;
     std::vector<std::unique_ptr<void, DevFree>> owned_;
+    std::unique_ptr<HostExperts> host_experts_;
 };
 
 }  // namespace basalt::dense

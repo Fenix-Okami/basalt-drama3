@@ -86,7 +86,7 @@ struct Drama3Tower {
 
 extern "C" const char* drama3_error(void) { return last_error; }
 
-extern "C" Drama3Session* drama3_open(const char* pack, int context, int device) {
+extern "C" Drama3Session* drama3_open(const char* pack, int context, int device, int cpu_experts) {
     using namespace basalt;
     Drama3Session* result = nullptr;
     checked([&] {
@@ -129,7 +129,7 @@ extern "C" Drama3Session* drama3_open(const char* pack, int context, int device)
         check(adapter->start(req, session->started));
         session->decoder = dynamic_cast<dense::Session*>(session->started.sessions.at(0).get());
         require(session->decoder != nullptr, "expected a single dense decoder");
-        check(session->decoder->prepare_features());
+        check(session->decoder->prepare_features(cpu_experts != 0));
         result = session.release();
     });
     return result;
@@ -208,10 +208,10 @@ extern "C" int drama3_rewind(Drama3Session* h) {
 extern "C" void drama3_close(Drama3Session* h) {
     if (!h) return;
     const basalt::core::OnDevice on(h->device);
-    uint64_t copies = 0;
-    if (h->rows > 0 && h->decoder->expert_copies(copies).ok())
-        basalt::log::info("basalt drama3", "%llu rows, %.1f experts a row copied from RAM to the card",
-                          (unsigned long long) h->rows, (double) copies / (double) h->rows);
+    uint64_t copied = 0, computed = 0;
+    if (h->rows > 0 && h->decoder->expert_use(copied, computed).ok())
+        basalt::log::info("basalt drama3", "%llu rows, %.1f experts a row copied from RAM to the card, %.1f computed by the CPU",
+                          (unsigned long long) h->rows, (double) copied / (double) h->rows, (double) computed / (double) h->rows);
     delete h;
 }
 extern "C" Drama3Tower* drama3_tower_open(const Drama3TowerSpec* spec, int device) {
