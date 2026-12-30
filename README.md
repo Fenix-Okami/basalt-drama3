@@ -51,8 +51,8 @@ the card's memory, the PCIe link, the RAM and the processor, not on the GPU alon
 
 ## Before you use it
 
-- **You build and convert it yourself.** There is no download of the program or of the model file yet. Basalt's release archives and
-  container images do not include Drama 3.
+- **You build the program yourself.** There is no download of it, and Basalt's release archives and container images do not include
+  Drama 3. The model file is on [Hugging Face](https://huggingface.co/Fenix-Okami/Drama-3-Basalt).
 - **Two licenses apply.** The code is under Basalt's [MIT license](LICENSE). Drama 3 and files converted from it are under the Fish Audio
   Community License, which limits commercial use and does not allow hosted services.
 - **It is a separate project.** The authors of Basalt and Fish Audio do not maintain or endorse it. Report Drama 3 problems here, not to them.
