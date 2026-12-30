@@ -8,7 +8,7 @@ The Drama 3 converter, native interface, feature rows and tests adapt the Basalt
 implementation under the same MIT license and copyright notice as this project's LICENSE.
 
 Built with Fish Audio. The optional Fish Speech runtime and weights are separate downloads.
-The converter includes the source LICENSE and NOTICE in Drama 3 packs.
+The converter includes the source LICENSE and the attribution it requires in Drama 3 packs.
 
 ================================================================================
 Strata (https://github.com/Niko1221/Strata)

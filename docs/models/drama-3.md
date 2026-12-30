@@ -14,7 +14,7 @@ Run from the repository root in PowerShell with an idle GPU. Use new output file
 
 ```powershell
 $py = '..\Speech\envs\drama3\Scripts\python.exe'
-$pack = '..\Speech\models\Drama-3-NVFP4.basalt'
+$pack = '..\Speech\models\Drama-3-NVFP4-Oct29.basalt'
 & $py -m src.models.qwen35.drama3 --model $pack --seed 42 `
   --text "The sun is shining, and it's a beautiful day." --out .\sun.wav
 ```
@@ -68,7 +68,7 @@ Fish environment. Each call finishes its WAV before returning. Use one caller at
 ```python
 from src.models.qwen35.drama3 import SpeechSession
 
-with SpeechSession("../Speech/models/Drama-3-NVFP4.basalt") as speaker:
+with SpeechSession("../Speech/models/Drama-3-NVFP4-Oct29.basalt") as speaker:
     speaker.speak("Did you hear that?", "question.wav")
     speaker.speak("It was just the wind.", "reply.wav")
 ```
@@ -113,57 +113,53 @@ $source = (Resolve-Path "$envDir\fish-speech-$rev").Path
 & $py -m src.models.qwen35.drama3 --help
 ```
 
-## Source checkpoints
+## Source checkpoint
 
-Both community conversions of [Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3) use
-ModelOpt `W4A16_NVFP4` for the routed experts. The remaining tensors, including the audio decoder, use BF16.
-The sizes below cover the safetensors shards. Each version uses the same 1.87 GB codec and tokenizer.
+The converter accepts one source, [Fish Audio's own release](https://huggingface.co/fishaudio/drama-3/tree/9718202c34c295af2c12a665b715f2669797a2c3)
+with the weights of October 29, 2026. It has 256 routed experts per layer, eight of them active. The experts are
+stored as FP8 (E4M3 with one scale per 128 x 128 block) and the remaining tensors, including the audio decoder,
+as BF16. The 15 safetensors shards take 36.9 GiB and the codec another 1.87 GB.
 
-| Role | Pinned checkpoint | Experts per layer | Active | Shards | Weight size |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Full model | [Full](https://huggingface.co/dangvansam/drama-3-nvfp4/tree/386b159c3aae0fe0626076b3cc60079d40ea60b7) | 256 | 8 | 6 | 23.8 GiB |
-| Comparison | [Pruned](https://huggingface.co/dangvansam/drama-3-pruned-192e-nvfp4/tree/70e28ae228ef87450436b3c2ecafe0c3a4af30e1) | 192 | 8 | 5 | 19.5 GiB |
+Fish's first release has the same tensor names and configuration but other weights. The converter tells them
+apart by a digest and refuses any other weights. It doesn't read community NVFP4 conversions. To move to a newer
+release, set its `NAME`, `REVISION` and `WEIGHTS_SHA256` in the [converter](../../tools/convert/checkpoint_drama3.py),
+then convert and test it. The error message shows the digest of the weights it found.
 
-The [pruning method](https://huggingface.co/dangvansam/drama-3-pruned-192e-nvfp4#what-changed) uses routing
-statistics from Vietnamese sentences. Use the full model first and check the transcript of any pruned output. Keep each checkpoint's `LICENSE` and `NOTICE` with its files.
-
-## Stage and verify the full model
+## Stage and verify the release
 
 From the repository root in PowerShell, set `$dir` to a separate model directory. These commands use the Hugging Face
-CLI. They only download and hash files. The pinned revision has 16 runtime and attribution files at its root.
+CLI. They only download and hash files.
 
 ```powershell
-$repo = 'dangvansam/drama-3-nvfp4'
-$rev = '386b159c3aae0fe0626076b3cc60079d40ea60b7'
-$dir = '..\Speech\models\drama-3-nvfp4'
-hf download $repo --revision $rev --local-dir $dir --exclude '*/*' --exclude '.gitattributes'
+$repo = 'fishaudio/drama-3'
+$rev = '9718202c34c295af2c12a665b715f2669797a2c3'
+$dir = '..\Speech\models\drama-3-fp8'
+hf download $repo --revision $rev --local-dir $dir --exclude '.gitattributes'
 hf cache verify $repo --revision $rev --local-dir $dir
 ```
 
-Expect 16 matches, including all six shards, the index, configuration, tokenizer, template and `codec.pth`.
-The CLI may report the excluded subdirectories and `.gitattributes` as missing and its own `.cache` files
-as extra. A hash mismatch or a missing checkpoint file needs investigation. The converter checks the pinned codec digest before copying it.
+Expect `checked=24`. That covers all 15 shards, the index, configuration, tokenizer, template and `codec.pth`.
+The CLI may report `.gitattributes` as missing and its own `.cache` files as extra. A hash mismatch or a missing
+checkpoint file needs investigation. The converter checks the pinned codec digest before copying it.
 
 ## Convert and test
 
-The converter recognizes `fish_omni` in `config.json`. It checks the shard index, geometry,
+The converter recognizes `fish_omni` in `config.json`. It checks the weights, geometry,
 special tokens, tower and codec. Use a separate converter environment with Basalt's locked
 dependencies. The dry run checks the checkpoint without writing a pack.
 
 ```powershell
 uv sync --locked --group test --python 3.12
 $convert = '.\.venv\Scripts\python.exe'
-$dir = '..\Speech\models\drama-3-nvfp4'
-$pack = '..\Speech\models\Drama-3-NVFP4.basalt'
+$dir = '..\Speech\models\drama-3-fp8'
+$pack = '..\Speech\models\Drama-3-NVFP4-Oct29.basalt'
 & $convert tools\convert\convert.py --checkpoint $dir --dry-run
 & $convert tools\convert\convert.py --checkpoint $dir --workers 6 --out $pack
 & $convert -m pytest -q tools\convert\test_checkpoint_drama3.py
 ```
 
-For the pruned version, use the corresponding pinned checkpoint above, set `$dir` to
-`..\Speech\models\drama-3-pruned-192e-nvfp4` and choose `Drama-3-192E-NVFP4.basalt` for the filename.
-Keep large weights outside Git. Allow disk space for the original checkpoint and another
-23.84 GiB for the full pack or 19.61 GiB for the pruned one.
+Keep large weights outside Git. Allow disk space for the original checkpoint and another 23.84 GiB for the pack.
+The release has no `NOTICE` file, so the converter writes the attribution that the license requires into the pack.
 
 With `$py` pointing to the Fish environment, run the model tests on an idle GPU.
 
@@ -186,7 +182,7 @@ The CUDA graph test will be skipped.
 & $py -B -m unittest discover -s tests/models/qwen35 -p drama3_reliability.py
 ```
 
-For the 256-expert pack, run the routed expert test on an idle GPU. It compares single rows
+Run the routed expert test on an idle GPU. It compares single rows
 staged from mapped RAM with a batch using the same experts already resident in VRAM.
 
 ```powershell
@@ -195,9 +191,9 @@ staged from mapped RAM with a batch using the same experts already resident in V
 
 ## Model interface
 
-The [converter](../../tools/convert/checkpoint_drama3.py) preserves the original E2M1 codes,
-per-16 UE4M3 scales and FP32 matrix scales of every routed projection. It reorders them into
-Basalt's gate, up and down layout and adds 128 zero bytes per expert to reach the 1,769,616-byte
+The [converter](../../tools/convert/checkpoint_drama3.py) rounds every routed projection from FP8 to NVFP4. It keeps
+one FP32 scale per matrix and picks the UE4M3 scale with the least squared error for every 16 values. It writes
+them in Basalt's gate, up and down layout and adds 128 zero bytes per expert to reach the 1,769,616-byte
 stride. The backbone uses Q8_0 projections, BF16 token embeddings and an FP8 output head.
 The [Qwen3.5 MoE engine](qwen36-35b-a3b.md) places as many expert layers as fit in VRAM
 and maps the remaining layers in system RAM. For each of these layers, the speech decoder

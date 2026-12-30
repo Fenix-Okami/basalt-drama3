@@ -1,4 +1,4 @@
-"""Round-trip a small Drama 3 speech pack with real ModelOpt layouts and all ten codebooks."""
+"""Round-trip a small Drama 3 speech pack with the release's expert layout and all ten codebooks."""
 import hashlib
 import json
 import struct
@@ -17,18 +17,19 @@ sys.path.insert(0, str(HERE.parent))
 import checkpoint as C  # noqa: E402
 import checkpoint_drama3 as D  # noqa: E402
 from convert_job import Job, ModelFile, die, fingerprint  # noqa: E402
-from test_checkpoint import bf16, expert_tensors, needs_regex, write_safetensors  # noqa: E402
+from test_checkpoint import bf16, needs_regex, write_safetensors  # noqa: E402
 
 
 def fixture(d):
+    """Write the checkpoint and return the digest that identifies its weights."""
     # Retain the real GDN head layout, full semantic range and one 3:1 layer group.
     tc = dict(D.TEXT, layer_types=["linear_attention"] * 3 + ["full_attention"],
               mlp_layer_types=["moe"] * 4, rope_parameters={
                   "rope_type": "default", "partial_rotary_factor": 0.25, "rope_theta": 10000000})
     cfg = dict(model_type="fish_omni", fish_schema_version=1, text_config=tc,
                speech_template_version="reference-bracket-v1", **D.IDS, audio_decoder_config=D.AUDIO,
-               quantization_config=dict(quant_method="modelopt", quant_algo="W4A16_NVFP4", group_size=16))
-    for name in ("LICENSE", "NOTICE", "codec.pth"):
+               quantization_config=D.FP8)
+    for name in ("LICENSE", "codec.pth"):
         (d / name).write_bytes(name.encode())
     (d / "config.json").write_text(json.dumps(cfg))
     special = ["<|im_end|>", "<|endoftext|>", "<|audio_pad|>"]
@@ -57,15 +58,10 @@ def fixture(d):
         add(p + "mlp.shared_expert_gate.weight", 1, 256)
         for role in ("gate_proj", "up_proj", "down_proj"):
             add(p + f"mlp.shared_expert.{role}.weight", 256, 256)
-        for e in range(2):
-            for key, (dt, shape, raw) in expert_tensors(i, e, 256, 256).items():
-                if dt == "U8":
-                    raw = rng.bytes(len(raw))
-                elif dt == "F8_E4M3":
-                    raw = rng.integers(0, 127, size=len(raw), dtype=np.uint8).tobytes()
-                elif key.endswith("weight_scale_2"):
-                    raw = np.float32(rng.uniform(0.001, 0.008)).tobytes()
-                tensors[key] = dt, shape, raw
+        for key in (p + f"mlp.experts.{e}.{role}_proj.weight" for e in range(2) for role in ("gate", "up", "down")):
+            codes = rng.integers(0, 127, (256, 256), np.uint8) | rng.integers(0, 2, (256, 256), np.uint8) << 7
+            tensors[key] = "F8_E4M3", codes.shape, codes.tobytes()
+            tensors[key + "_scale_inv"] = "F32", (2, 2), rng.uniform(1e-4, 1e-3, (2, 2)).astype("<f4").tobytes()
         if i < 3:
             p += "linear_attn."
             for k, rows in (("a", 32), ("b", 32), ("qkv", 8192), ("z", 4096)):
@@ -82,9 +78,8 @@ def fixture(d):
             add(p + "o_proj.weight", 256, 512)
             add(p + "q_norm.weight", 256)
             add(p + "k_norm.weight", 256)
-    shard = "model-00001.safetensors"
-    write_safetensors(d / shard, tensors)
-    (d / "model.safetensors.index.json").write_text(json.dumps({"weight_map": dict.fromkeys(tensors, shard)}))
+    write_safetensors(d / "model-00001-of-00001.safetensors", tensors)
+    return hashlib.sha256(b"".join(raw for _, shape, raw in tensors.values() if len(shape) == 1)).hexdigest()
 
 
 class DramaTest(unittest.TestCase):
@@ -96,43 +91,47 @@ class DramaTest(unittest.TestCase):
         small = patch.dict(D.TEXT, hidden_size=256, num_hidden_layers=4, num_attention_heads=2,
                            num_key_value_heads=1, num_experts=2, num_experts_per_tok=1, vocab_size=4116,
                            moe_intermediate_size=256, shared_expert_intermediate_size=256)
-        for change in (small, patch.object(D, "EXPERT_COUNTS", (2,)),
+        for change in (small,
                        patch.dict(D.IDS, semantic_start_token_id=20, semantic_end_token_id=4115, eos_token_id=1,
                                   pad_token_id=2, audio_pad_token_id=3),
                        patch.dict(D.AUDIO, dim=64, text_dim=64, n_head=2, n_local_heads=1, head_dim=32, intermediate_size=128),
                        patch.object(D, "CODEC_SHA256", hashlib.sha256(b"codec.pth").hexdigest())):
             change.start()
             cls.addClassCleanup(change.stop)
-        fixture(cls.d)
+        weights = patch.object(D, "WEIGHTS_SHA256", fixture(cls.d))
+        weights.start()
+        cls.addClassCleanup(weights.stop)
 
-    def test_index(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root / "config.json").write_text("{}")
-            write_safetensors(root / "model-00001.safetensors", {"a": ("U8", (1,), bytes(1))})
-            (root / "model.safetensors.index.json").write_text('{"weight_map":{"a":"model-00002.safetensors"}}')
-            with self.assertRaisesRegex(D.S.ConvertError, "index"):
-                C.Checkpoint(root)
+    def test_rejects_other_weights(self):
+        # The same names, shapes and configuration with other values in one tensor.
+        ck = C.Checkpoint(self.d)
+        norm = "model.language_model.norm.weight"
+        path, _, *rest = ck.t[norm]
+        ck.t[norm] = path, ck.t["model.language_model.layers.0.mlp.experts.0.gate_proj.weight"][1], *rest
+        with self.assertRaisesRegex(D.S.ConvertError, D.REVISION):
+            D.DramaPlan(ck)
 
     def test_rejects_incompatible_inputs(self):
-        for key, value in (("rotary_interleaved", True), ("num_experts_per_tok", 2),
+        for key, value in (("rotary_interleaved", True), ("num_experts_per_tok", 2), ("num_experts", 3),
                            ("layer_types", ["full_attention"] * 4), ("mtp_num_hidden_layers", 1)):
             ck = C.Checkpoint(self.d)
             ck.text[key] = value
             with self.subTest(key=key), self.assertRaises(D.S.ConvertError):
                 D.DramaPlan(ck)
         ck = C.Checkpoint(self.d)
-        ck.config["quantization_config"]["quant_method"] = "gptq"
+        ck.config["quantization_config"] = D.NVFP4
         with self.assertRaisesRegex(D.S.ConvertError, "quant_method"):
             D.DramaPlan(ck)
         ck = C.Checkpoint(self.d)
-        key = "model.language_model.layers.0.mlp.experts.1.up_proj.weight_scale"
-        ck.t[key][3][:] = [16, 256]
-        with self.assertRaisesRegex(D.S.ConvertError, "weight_scale"):
+        expert = "model.language_model.layers.3.mlp.experts.1.up_proj.weight"
+        ck.t[expert + "_scale_inv"][3][:] = [1, 4]
+        with self.assertRaisesRegex(D.S.ConvertError, "weight_scale_inv"):
             D.DramaPlan(ck)
-        del ck.t[key]
-        with self.assertRaisesRegex(D.S.ConvertError, "per routed expert"):
-            D.DramaPlan(ck)
+        for key in (expert, expert + "_scale_inv"):
+            ck = C.Checkpoint(self.d)
+            del ck.t[key]
+            with self.subTest(key=key), self.assertRaisesRegex(D.S.ConvertError, "per routed expert"):
+                D.DramaPlan(ck)
         ck = C.Checkpoint(self.d)
         ck.t["audio_decoder_mtp.heads.8.weight"][3].reverse()
         with self.assertRaisesRegex(D.S.ConvertError, "heads.8"):
@@ -175,8 +174,9 @@ class DramaTest(unittest.TestCase):
         self.assertFalse(meta["fish_omni"]["backbone_only"])
         self.assertEqual(f.read("fish/codec.pth"), b"codec.pth")
         self.assertEqual(f.read("fish/tokenizer.json"), (self.d / "tokenizer.json").read_bytes())
-        self.assertIn(b"Built with Fish Audio", f.read("license/NOTICE"))
+        self.assertEqual(f.read("license/NOTICE").decode(), D.NOTICE)
         ck = C.Checkpoint(self.d)
+        self.assertEqual(json.loads(f.read("fish/config.json")), dict(ck.config, quantization_config=D.NVFP4))
         tower = f.read("fish/tower.safetensors")
         end = 8 + struct.unpack_from("<Q", tower)[0]
         header = json.loads(tower[8:end])
@@ -189,25 +189,24 @@ class DramaTest(unittest.TestCase):
         self.assertEqual(meta["tensors"]["output.scale"]["shape"], [4116])
         self.assertEqual(meta["tensors"]["output.weight"]["type"], "F8_E4M3")
         self.assertEqual(len(meta["tensors"]), 65)
-        stride = meta["experts"]["blob_bytes"]
+        self.assertIn("quantized to NVFP4", meta["experts"]["source"])
+        stride, n = meta["experts"]["blob_bytes"], 256 * 256 // 64 * 36
         self.assertEqual(stride % 144, 0)
-        raw = f.read("experts")
-        self.assertEqual(len(raw), 8 * stride)
-        n = 256 * 256 // 64 * 36
-        for i in (0, 1, 7):
-            blob = raw[i * stride:(i + 1) * stride]
-            tail = np.frombuffer(blob, "<f4", 4, 3 * n)
+        e2m1 = np.array([0, .5, 1, 1.5, 2, 3, 4, 6], np.float32)
+        for i, blob in enumerate(np.frombuffer(f.read("experts"), np.uint8).reshape(8, stride)):
+            tail = blob[3 * n:3 * n + 16].view("<f4")
             self.assertEqual(tail[-1], 0)
-            self.assertFalse(any(blob[3 * n + 16:]))
+            self.assertFalse(blob[3 * n + 16:].any())
             for r, role in enumerate(("gate", "up", "down")):
                 key = f"model.language_model.layers.{i // 2}.mlp.experts.{i % 2}.{role}_proj.weight"
-                self.assertEqual(tail[r].tobytes(), ck.raw(key + "_scale_2").tobytes())
-                blocks = np.frombuffer(blob, np.uint8, n, r * n).reshape(-1, 36)
-                np.testing.assert_array_equal(blocks[:, :4].reshape(-1), ck.raw(key + "_scale"))
-                pairs = blocks[:, 4:].reshape(-1, 8)
-                lanes = np.concatenate((pairs & 15, pairs >> 4), axis=1)
-                codes = lanes[:, ::2] | (lanes[:, 1::2] << 4)
-                np.testing.assert_array_equal(codes.reshape(-1), ck.raw(key))
+                blocks = ck.values(key + "_scale_inv").repeat(128, 0).repeat(128, 1)
+                want = C.E4M3[ck.raw(key).reshape(256, 256)] * blocks
+                self.assertEqual(tail[r], np.float32(np.abs(want).max()) / np.float32(6 * 448))
+                rows = blob[r * n:(r + 1) * n].reshape(256, 4, 36)
+                pairs = rows[..., 4:].reshape(256, 4, 4, 8)
+                lanes = np.concatenate((pairs & 15, pairs >> 4), axis=-1)
+                got = e2m1[lanes & 7] * np.where(lanes & 8, -1, 1) * C.E4M3[rows[..., :4]][..., None] * tail[r]
+                self.assertLess(np.linalg.norm(got.reshape(256, 256) - want) / np.linalg.norm(want), 0.15)
 
 
 if __name__ == "__main__":
