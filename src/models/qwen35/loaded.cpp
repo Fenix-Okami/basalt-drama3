@@ -115,6 +115,7 @@ Loaded::~Loaded() {
         cudaFree(embd_dev_);
     }
     if (experts_dev_) cudaFree(experts_dev_);
+    if (expert_slots_) cudaFree(expert_slots_);
     if (experts_host_) cudaFreeHost(experts_host_);
 }
 
@@ -270,7 +271,10 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
         const auto placement = expert_plan(gg, g, o, free, (uint64_t) vram_reserve(req).mib << 20);
         basalt::log::info("basalt qwen35", "after dense weights: %.2f GiB budget, %.2f GiB decode copies",
                           (double) free / 1073741824.0, (double) placement.copies / 1073741824.0);
-        if (!plan_experts(path, g, want_mtp, placement.resident, err)) return false;
+        // single rows alone, which need no layer whole: with too little room for them all, each layer keeps its most used
+        // experts on the card if it can hold a row's
+        const bool keep = req.feature_rows && placement.resident < g.n_layers && placement.slots >= g.moe_used;
+        if (!plan_experts(path, g, want_mtp, keep ? 0 : placement.resident, keep ? placement.slots : 0, err)) return false;
     }
     w.out_norm = floats(gg, "output_norm.weight", H, err);
     if (!w.out_norm || !linear(gg, "output", g.n_vocab, H, w.head, err)) return false;
@@ -583,12 +587,14 @@ bool Loaded::moe_ffn(const GgufFile& gg, const dense::Geometry& g, const std::st
     L.router = bf16_concat(gg, p + "ffn_gate_inp.weight", (int64_t) g.moe_experts * H, p + "ffn_gate_inp_shexp.weight", H, err);
     L.experts = il < resident_ ? experts_dev_ + (uint64_t) il * layer_bytes_
                                : experts_mapped_ + (uint64_t) (il - resident_) * layer_bytes_;
-    L.experts_mapped = il >= resident_;
+    if (slots_ > 0) L.expert_slots = expert_slots_ + (uint64_t) il * slots_ * (layer_bytes_ / (uint64_t) g.moe_experts);
+    L.n_slots = slots_;
     return L.router != nullptr;
 }
 
-// Place whole layers in device or mapped host memory. Both use the same router and NVFP4 kernels.
-bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, bool mtp, int resident, std::string& err) {
+// Place whole layers in device or mapped host memory, or all of them in host memory with device room for `slots` experts of each
+// (kernels::moe::keep_experts). All use the same router and NVFP4 kernels.
+bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, bool mtp, int resident, int slots, std::string& err) {
     core::ModelFile file;
     core::ModelSources srcs;
     if (!file.open(path, err)) return false;
@@ -602,10 +608,14 @@ bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, boo
         return false;
     }
     resident_ = resident;
+    slots_ = slots;
+    const int layers = g.n_layers + (int) mtp;
     const uint64_t gpu = layer_bytes_ * resident_, host = main_bytes + mtp_bytes - gpu;
-    if (gpu && cudaMalloc((void**) &experts_dev_, gpu) != cudaSuccess) {
+    const uint64_t kept = layer_bytes_ / (uint64_t) g.moe_experts * (uint64_t) slots_ * (uint64_t) layers;
+    if ((gpu && cudaMalloc((void**) &experts_dev_, gpu) != cudaSuccess) ||
+        (kept && cudaMalloc((void**) &expert_slots_, kept) != cudaSuccess)) {
         (void) cudaGetLastError();
-        err = "qwen35moe: out of device memory for " + std::to_string((unsigned long long) (gpu >> 20)) +
+        err = "qwen35moe: out of device memory for " + std::to_string((unsigned long long) ((gpu + kept) >> 20)) +
               " MiB of experts";
         return false;
     }
@@ -615,8 +625,12 @@ bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, boo
         err = "qwen35moe: cannot map " + std::to_string((unsigned long long) (host >> 20)) + " MiB of expert RAM";
         return false;
     }
-    basalt::log::info("basalt qwen35", "routed experts: %d layers in VRAM, %d in mapped RAM (%.2f GiB)",
-                      resident_, g.n_layers + (int) mtp - resident_, (double) host / 1073741824.0);
+    if (slots_ > 0)
+        basalt::log::info("basalt qwen35", "routed experts: the %d most used of each layer's %d in VRAM (%.2f GiB), all in mapped RAM (%.2f GiB)",
+                          slots_, g.moe_experts, (double) kept / 1073741824.0, (double) host / 1073741824.0);
+    else
+        basalt::log::info("basalt qwen35", "routed experts: %d layers in VRAM, %d in mapped RAM (%.2f GiB)",
+                          resident_, layers - resident_, (double) host / 1073741824.0);
     const auto add = [&](const core::FileRange& r, uint64_t at) {
         for (uint64_t done = 0; done < r.bytes;) {
             core::LoadItem it;
@@ -636,7 +650,7 @@ bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, boo
     };
     add(srcs.experts, 0);
     if (mtp) add(srcs.mtp_experts, main_bytes);
-    dev_bytes_ += gpu;
+    dev_bytes_ += gpu + kept;
     return true;
 }
 

@@ -15,6 +15,13 @@ constexpr int resident_expert_layers(int layers, uint64_t bytes, uint64_t free, 
     return layers;
 }
 
+/// The experts of `blob` bytes that each of `layers` layers can keep on the device, of its `experts`.
+constexpr int kept_experts(int layers, int experts, uint64_t blob, uint64_t free, uint64_t keep) {
+    if (!blob || free <= keep) return 0;
+    while (experts > 0 && core::cuda_malloc_bytes(blob * (uint64_t) layers * (uint64_t) experts) > free - keep) --experts;
+    return experts;
+}
+
 inline std::string session_refusal(int sessions, int64_t context, uint64_t need, uint64_t reserve, uint64_t free) {
     constexpr uint64_t margin = kStartMargin;
     const uint64_t total = need + reserve + margin;

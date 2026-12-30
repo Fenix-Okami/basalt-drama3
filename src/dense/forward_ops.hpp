@@ -340,10 +340,11 @@ static inline void win_gdn(Model& m, SessionState& st, const Layer& L, int gi, i
 // The routed-expert FFN's second half for T rows whose normed FP32 rows are xn and whose shared expert's output is `shared`
 // [T][hidden]: the router picks the experts, which run in tiles of kMoeTile rows, and their sum and the gated shared expert
 // join the BF16 residual.  `chunk`: the rows are a prompt chunk's (grouped FP4 products on m.moe), else a decode window's
-// (W4A16 tensor-core products on m.wmoe, a pair's bits the same at any count), whatever their count.
+// (W4A16 tensor-core products on m.wmoe, a pair's bits the same at any count), whatever their count.  A window first brings the
+// experts its rows chose to the card where the layer keeps its most used ones there.
 // `shared_ready`: the event the shared expert's output is complete at (made on another stream).
 static inline void moe_apply(Model& m, const Layer& L, uint16_t* resid, const float* xn, const float* shared, int T, bool chunk, cudaStream_t s,
-               cudaEvent_t shared_ready = nullptr, MoeScratch* stage = nullptr) {
+               cudaEvent_t shared_ready = nullptr) {
     namespace mmq = prefill::mmq;
     const Geometry& g = m.g;
     MoeScratch& ms = chunk ? m.moe : m.wmoe;
@@ -399,26 +400,19 @@ static inline void moe_apply(Model& m, const Layer& L, uint16_t* resid, const fl
             if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
             kernels::moe::combine_f16(resid + (size_t) t0 * H, d.dst_f16, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
         } else {
-            const auto products = [&](const kernels::moe::TilePlan& tp) {
-                kernels::moe::gate_up_tile(ex, tp, x, n, ms.xh, ms.h16, s);
-                kernels::moe::down_tile(ex, tp, ms.h16, ms.y, s);
-            };
-            if (stage) {
-                // Only single-row feature windows stage. The router's order is the output order.
-                kernels::gather_rows(L.experts, ex.blob, ms.idx, K, reinterpret_cast<uint8_t*>(stage->gu), s);
-                kernels::PdlScope pdl(kernels::pdl_state().on, true);   // wait for the gather before reading weights
-                products({stage->ptr, stage->start, stage->start + K, stage->start, stage->tok, K});
-            } else {
-                kernels::moe_plan(ms.idx, n, K, E, L.expert_blobs, ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, s);
-                products({ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, n * K});
-            }
+            if (L.n_slots > 0)
+                kernels::moe::keep_experts(ms.idx, n * K, {L.experts, ex.blob, E, L.expert_blobs, L.expert_scores}, ms.copies, s);
+            kernels::moe_plan(ms.idx, n, K, E, L.expert_blobs, ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, s);
+            const kernels::moe::TilePlan tp{ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, n * K};
+            kernels::moe::gate_up_tile(ex, tp, x, n, ms.xh, ms.h16, s);
+            kernels::moe::down_tile(ex, tp, ms.h16, ms.y, s);
             if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
             kernels::moe::combine(resid + (size_t) t0 * H, ms.y, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
         }
     }
 }
 
-static inline void win_ffn(Model& m, const Layer& L, int T, cudaStream_t s, MoeScratch* stage = nullptr) {
+static inline void win_ffn(Model& m, const Layer& L, int T, cudaStream_t s) {
     const Geometry& g = m.g;
     WindowScratch& b = m.ws;
     const int H = g.n_embd;
@@ -432,7 +426,7 @@ static inline void win_ffn(Model& m, const Layer& L, int T, cudaStream_t s, MoeS
             prod(m, L.down, wact(m, b.h, L.down.type, g.n_ff, T, m.ffn_side), b.tmp, T, m.ffn_side);
         }
         cudaEventRecord(m.ffn_join, m.ffn_side);
-        moe_apply(m, L, b.x, b.xn, b.tmp, T, false, s, m.ffn_join, stage);
+        moe_apply(m, L, b.x, b.xn, b.tmp, T, false, s, m.ffn_join);
         return;
     }
     const bool all_wg = on_wg(L.gate.type) && L.up.type == L.gate.type;

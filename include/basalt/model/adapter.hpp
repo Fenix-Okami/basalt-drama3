@@ -149,6 +149,7 @@ struct LoadRequest {
     bool diag_mtp_drafter = false;    ///< diagnostic: a dense pack's MTP layer drafts even where it also has a block drafter
     int64_t prompt_cache_every = 0;   ///< token interval for checkpoints inside a long prompt (0: off)
     bool reproducible = false;        ///< avoid placement decisions based on transfer completion times
+    bool feature_rows = false;        ///< the caller runs single rows alone, no prompt chunk (dense::Session::features)
 };
 
 struct DecodeRequest {

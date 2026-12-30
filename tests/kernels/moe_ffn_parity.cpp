@@ -2,6 +2,7 @@
 // width 512, 256 experts, 8 used) on random weights and activations, against a CPU reference in double precision.
 //
 //   - top_k, router, combine, group: against their definitions on the CPU.
+//   - keep_experts: the experts on the card, their scores and their bytes after every call, against a CPU run of its rule.
 //   - the tensor-core gate_up and down (W4A16): against the dequantized weights with the activations rounded to f16 as the
 //     kernels read them; a pair's rows are bitwise the same alone and in windows of 2 to 160 rows, under PDL, and at the
 //     F=256 tensor-parallel shard width.
@@ -110,6 +111,74 @@ float bf16_to_f(uint16_t b) { return u2f((uint32_t) b << 16); }
 
 }  // namespace
 
+// The rule of moe.keep_experts on the CPU, and the card's state beside it after calls of one and two rows; two rows may choose
+// more experts than there are slots.
+int kept_experts_differ(std::vector<uint8_t>& experts, size_t blob) {
+    constexpr int kSlots = 12, kCalls = 48;
+    const float decay = exp2f(-1.0f / moe::kKeepRows);
+    uint8_t *home, *slots;
+    CK(cudaHostRegister(experts.data(), experts.size(), cudaHostRegisterMapped));
+    CK(cudaHostGetDevicePointer((void**) &home, experts.data(), 0));
+    CK(cudaMalloc(&slots, kSlots * blob));
+    CK(cudaMemcpy(slots, experts.data(), kSlots * blob, cudaMemcpyHostToDevice));
+    const auto address = [&](int e, int slot) { return (unsigned long long) (uintptr_t) (slot < 0 ? home + e * blob : slots + slot * blob); };
+    std::vector<int> slot(E, -1);
+    std::vector<float> score(E, 0.0f);
+    std::vector<unsigned long long> at(E);
+    std::iota(slot.begin(), slot.begin() + kSlots, 0);
+    for (int e = 0; e < E; ++e) at[(size_t) e] = address(e, slot[(size_t) e]);
+    const moe::KeptExperts kept{home, blob, E, up(at), up(score)};
+    moe::ExpertCopies copies;
+    CK(cudaMalloc(&copies.from, 2 * K * 8));
+    CK(cudaMalloc(&copies.to, 2 * K * 8));
+    CK(cudaMalloc(&copies.n, 4));
+    copies.total = up(std::vector<unsigned long long>(1, 0));
+    unsigned long long total = 0;
+    int bad = 0;
+    for (int call = 0; call < kCalls; ++call) {
+        const int pairs = (1 + call % 2) * K;
+        std::vector<int32_t> ids;
+        for (int r = 0; r < pairs / K; ++r) {
+            std::vector<int32_t> all(E);
+            std::iota(all.begin(), all.end(), 0);
+            std::shuffle(all.begin(), all.begin() + 24, rng);   // few enough experts that some stay
+            ids.insert(ids.end(), all.begin(), all.begin() + K);
+        }
+        int32_t* dids = up(ids);
+        {
+            basalt::kernels::PdlScope pdl(true, true);
+            moe::keep_experts(dids, pairs, kept, copies, nullptr);
+        }
+        CK(cudaDeviceSynchronize());
+        CK(cudaFree(dids));
+        std::vector<int> misses, spares;
+        for (int e = 0; e < E; ++e) {
+            const bool used = std::find(ids.begin(), ids.end(), e) != ids.end();
+            score[(size_t) e] = std::fma(score[(size_t) e], decay, used ? 1.0f : 0.0f);
+            if (used && slot[(size_t) e] < 0) misses.push_back(e);
+            if (!used && slot[(size_t) e] >= 0) spares.push_back(e);
+        }
+        std::stable_sort(spares.begin(), spares.end(), [&](int a, int b) { return score[(size_t) a] < score[(size_t) b]; });
+        const size_t n = std::min(misses.size(), spares.size());
+        for (size_t i = 0; i < n; ++i) std::swap(slot[(size_t) misses[i]], slot[(size_t) spares[i]]);
+        total += n;
+        const auto dat = down_(kept.blobs, E);
+        for (int e = 0; e < E; ++e) bad += dat[(size_t) e] != address(e, slot[(size_t) e]);
+        const auto bytes = down_(slots, kSlots * blob);
+        for (int e = 0; e < E; ++e)
+            if (const int s = slot[(size_t) e]; s >= 0) bad += std::memcmp(&bytes[s * blob], &experts[e * blob], blob) != 0;
+    }
+    bad += down_(copies.total, 1)[0] != total;
+    const auto dscore = down_(kept.scores, E);
+    for (int e = 0; e < E; ++e) bad += std::fabs(dscore[(size_t) e] - score[(size_t) e]) > 1e-5f;
+    for (void* p : {(void*) slots, (void*) kept.blobs, (void*) kept.scores, (void*) copies.from, (void*) copies.to, (void*) copies.n,
+                    (void*) copies.total}) CK(cudaFree(p));
+    CK(cudaHostUnregister(experts.data()));
+    std::printf("keep_experts: %llu copies over %d calls, places, bytes and scores that differ from the CPU's rule: %d  %s\n", total,
+                kCalls, bad, bad ? "FAIL" : "ok");
+    return bad;
+}
+
 int main(int argc, char** argv) {
     if (argc == 3) {
         H = std::atoi(argv[1]);
@@ -142,6 +211,7 @@ int main(int argc, char** argv) {
         sg[e] = tail[0]; su[e] = tail[1]; sd[e] = tail[2];
         gate[e].scale = sg[e]; upm[e].scale = su[e]; dn[e].scale = sd[e];
     }
+    fails += kept_experts_differ(hexperts, blob) != 0;
     uint8_t* dexp = up(hexperts);
     const moe::Experts ex{dexp, blob, E, H, F};
 

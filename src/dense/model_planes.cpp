@@ -167,12 +167,14 @@ bool decode_planes(Model& m, std::string& err) {
             std::vector<unsigned long long> t(E);
             for (size_t e = 0; e < E; ++e) t[e] = (unsigned long long) (uintptr_t) (L.experts + e * blob);
             void* p = nullptr;
-            if (cudaMalloc(&p, E * 8) != cudaSuccess || cudaMemcpy(p, t.data(), E * 8, cudaMemcpyHostToDevice) != cudaSuccess) {
+            const size_t scores = L.n_slots > 0 ? E * sizeof(float) : 0;
+            if (cudaMalloc(&p, E * 8 + scores) != cudaSuccess || cudaMemcpy(p, t.data(), E * 8, cudaMemcpyHostToDevice) != cudaSuccess) {
                 if (p) cudaFree(p);
                 return false;
             }
             m.owned.push_back(p);
-            L.expert_blobs = (const unsigned long long*) p;
+            L.expert_blobs = (unsigned long long*) p;
+            if (scores) L.expert_scores = (float*) (L.expert_blobs + E);
             return true;
         };
         bool ok = true;

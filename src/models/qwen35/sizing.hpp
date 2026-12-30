@@ -16,7 +16,8 @@ bool block_meta(const GgufFile& gg, dense::BlockDrafter& d, int H, int n_layers,
 uint64_t weight_bytes(const TensorInfo& t);
 
 struct ExpertPlan {
-    int resident;
+    int resident;      // whole layers on the card
+    int slots;         // or the experts every layer can keep there
     uint64_t copies;
 };
 
