@@ -42,10 +42,10 @@ The single desktop used for all published Drama 3 measurements. Hardware illustr
 
 ### Measured speech performance
 
-![Bar chart of the seconds of speech made each second: 3.5 with 1 request, 4.7 with 2 concurrent requests, 5.6 with 4 and 5.9 with 8](docs/img/drama-3-speed.svg)
+![Two bar charts of the seconds of speech made each second with 1, 2, 4 and 8 concurrent requests. All requests together: 3.5, 4.7, 5.6 and 5.9. Each single request: 3.5, 2.4, 1.5 and 0.8](docs/img/drama-3-speed.svg)
 
-- **Concurrent requests:** texts of one command that are spoken at the same time, with `--batch 2`, `4` or `8`. Each one then takes longer
-  by itself. With 4 it is still made in less time than it plays, with 8 in more.
+- **Concurrent requests:** texts of one command that are spoken at the same time, with `--batch 2`, `4` or `8`. **The more
+  there are, the slower each one is:** 10 seconds of speech take about 3 seconds to make alone, 7 with 4 requests and 12 with 8.
 - **One short request:** about 4 seconds of speech are ready in 1.4 seconds. Played while it is made, it starts after 0.3 seconds.
 - **Words:** 195 of 200 short takes were transcribed back to their text, the other five by a second speech recognizer.
 - **Not measured:** sound quality against Fish's own runtime, Linux, other GPUs.
