@@ -20,8 +20,9 @@ class RecoveryTest(unittest.TestCase):
     def setUp(self):
         self.model = NS(tokenizer=None, backbone=NS(device=torch.device("cpu"), keep=False), audio_decoder=NS(),
                         config=NS(audio_decoder=NS(vocab_size=4096)))
-        self.codec = NS(sample_rate=44100, frame_length=2048,
-                        from_indices=lambda x: x[:, :1].float().repeat_interleave(2048, dim=-1))
+        self.codec = NS(sample_rate=44100, frame_length=2048)
+        self.enterContext(patch.object(
+            d, "_piece", lambda codec, codes, start: codes[0, start:].float().repeat_interleave(2048)))
         self.enterContext(patch.object(d, "_codec", return_value=(self.codec, [])))
         self.calls, self.history, self.script = [], [], []
 
@@ -108,6 +109,7 @@ class RecoveryTest(unittest.TestCase):
         with self.assertRaises(d._Stalled):
             check.observe(row * 0)
         self.assertEqual(check.count, 110)
+        self.assertEqual([len(x) // 2048 for x in check.parts], [8, 8, 6, 22, 22, 22, 22])
 
     def test_stream(self):
         # A failed take has already been heard. The WAV and the rest of the stream hold accepted audio only.
@@ -119,15 +121,13 @@ class RecoveryTest(unittest.TestCase):
                 model.audio_decoder.pause_check.observe(row)
             return frames, reason
 
-        def piece(codec, codes, start):
-            return self.codec.from_indices(codes[None, :, start:])[0, 0]
-
         self.script = [(20, "length", 1), (16, "eos", 2), (19, "eos", 3)]
         pieces = []
-        with patch.object(d, "generate_drama3", generate), patch.object(d, "_piece", piece), \
+        with patch.object(d, "generate_drama3", generate), \
                 patch.object(d, "_pcm16", lambda x: (int(x[0]), len(x) // 2048)):
-            d._utterance(self.model, self.codec, ("Wait. Leave.",), "Wait. Leave.", 20, 42, stream=pieces.append)
+            out = d._utterance(self.model, self.codec, ("Wait. Leave.",), "Wait. Leave.", 20, 42, stream=pieces.append)
         self.assertEqual(pieces, [(1, 8), (1, 8), (2, 8), (2, 8), (3, 8), (3, 8), (3, 3)])
+        self.assertEqual([len(x) // 2048 for x in out], [16, 19])
 
     def test_silent_waveform_not_in_history(self):
         self.script = [(1, "eos", 0), (2, "eos", 3)]

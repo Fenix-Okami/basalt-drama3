@@ -46,8 +46,9 @@ retries the chunk intact. Each part gets one attempt with its own reproducible s
 Only completed turns enter the history. If recovery fails, the error includes the request,
 chunk, seed and stop reason. No WAVs from that generation batch are written.
 
-After about five seconds of generated audio, the decoder checks the last six seconds
-roughly once per second. It also checks each completed chunk before accepting it.
+The codec decodes the audio in pieces while the frames are generated, about one second at a time,
+so its VRAM use does not grow with the length of a take. After about five seconds, the decoder
+checks the last six seconds with every piece. It also checks each completed chunk before accepting it.
 The detector treats a 20 ms interval as quiet below 10% of the speech level, estimated
 from the loudest second. A deliberate long pause can trigger a retry.
 
@@ -56,8 +57,8 @@ only part of the text. Neither the CLI nor the session runs a speech recognizer.
 
 Each frame contains one semantic code and nine residual codes. The codec produces 2048 samples
 per frame at 44,100 Hz, mono PCM16. Divide the reported decode frames per second by 21.53
-to get the fraction of real time. Decode timing includes in-flight silence checks.
-Prompt processing, final waveform synthesis, retries and startup take additional time.
+to get the fraction of real time. Decode timing includes the waveform and the silence checks.
+Prompt processing, the last piece of the waveform, retries and startup take additional time.
 Use `Measure-Command` around the whole command for wall time.
 
 ## Hear the speech while it is generated
@@ -70,8 +71,8 @@ PATH. Without it the command only writes the WAV files, which are the same eithe
   --text "The sun is shining, and it's a beautiful day." --out .\sun.wav
 ```
 
-The audio comes in pieces of eight frames (0.37 seconds). A take that fails has already been heard in part, so its
-retry repeats those words. The WAV holds only the accepted takes.
+The first two pieces hold eight frames (0.37 seconds) and later ones up to a second. A take that fails has
+already been heard in part, so its retry repeats those words. The WAV holds only the accepted takes.
 
 ## Let the processor compute experts
 
