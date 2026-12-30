@@ -15,6 +15,9 @@ on one 16 GB NVIDIA Blackwell card.
 - **Why a fork:** audio models are [out of scope for Basalt for now](https://github.com/jesdga95/basalt/issues/1692).
 - **What you need:** Windows (Linux is untested), a Blackwell GPU, 16.9 GiB of free RAM for the experts, and to [build it yourself](docs/models/drama-3.md#set-up).
 
+> **Fair warning from me, Fenix-Okami:** I only "kind of" know what I'm doing. This is one of my first ventures into inference engines, so
+> expect rough edges. If something looks wrong, it may well be, and I'd like to [hear about it](https://github.com/Fenix-Okami/basalt-drama3/issues).
+
 ```powershell
 python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "The sun is shining." --out sun.wav
 ```
