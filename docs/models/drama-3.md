@@ -127,7 +127,9 @@ experts a layer in VRAM. One open Python session for each half of a column, in t
 
 | | Processor's share on (default) | GPU only |
 | --- | ---: | ---: |
-| Short texts, frames/s | **84.7** (3.9x real time) | 76.9 (3.6x) |
+| Short texts, whole request | **3.2x real time** | 2.9x |
+| 28 s passage, whole request | 3.5x real time | 3.3x |
+| Short texts, generation alone | 84.7 frames/s (3.9x real time) | 76.9 (3.6x) |
 | Short texts, first piece of sound | 0.31 s | 0.33 s |
 | Short texts, text to WAV | 1.42 s for 4.4 s of speech | 1.58 s for 4.4 s |
 | 28 s passage, text to WAV | 7.8 and 8.0 s | 8.5 and 8.5 s |
@@ -135,7 +137,9 @@ experts a layer in VRAM. One open Python session for each half of a column, in t
 
 - **Short texts:** medians over 100 takes, the [ten texts](../precision/drama-3.md#speech-checks) with seeds 40 to 49, after one take to
   warm up. Single takes ran at 66 to 91 frames/s.
-- **Frames/s** counts the codec and the silence checks, not the prompt, which takes about 0.2 s for a short text.
+- **Whole request** is seconds of speech over the time from the text to the finished WAV, with the model loaded. Single short takes ran
+  at 2.0 to 3.5x with the processor's share. The shorter the text, the more its prompt weighs.
+- **Generation alone** counts the codec and the silence checks, not the prompt, which takes about 0.2 s for a short text.
 - **Not in the table:** opening the session takes 16 s from an NVMe SSD. The first take of a session is slower, about 4 s for a text
   that later takes 2 s, as the CUDA graphs are recorded then.
 - **The processor's share depends on the text and the machine.** Over 30 takes of six short English sentences it gained almost nothing,
