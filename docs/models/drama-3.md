@@ -60,6 +60,19 @@ to get the fraction of real time. Decode timing includes in-flight silence check
 Prompt processing, final waveform synthesis, retries and startup take additional time.
 Use `Measure-Command` around the whole command for wall time.
 
+## Hear the speech while it is generated
+
+Add `--stream` to play each text on the default output while the rest is generated. It needs FFmpeg's `ffplay` on the
+PATH. Without it the command only writes the WAV files, which are the same either way.
+
+```powershell
+& $py -m src.models.qwen35.drama3 --model $pack --stream `
+  --text "The sun is shining, and it's a beautiful day." --out .\sun.wav
+```
+
+The audio comes in pieces of eight frames (0.37 seconds). A take that fails has already been heard in part, so its
+retry repeats those words. The WAV holds only the accepted takes.
+
 ## Speak with a sample's voice
 
 Pass a recording and the exact words spoken in it. Use a clean sample of one speaker, about 10 to
@@ -93,6 +106,8 @@ with SpeechSession("../Speech/models/Drama-3-NVFP4-Oct29.basalt") as speaker:
 The first call warms the CUDA graphs. The session reserves room for the waveform codec
 and a full dialogue prompt, so fewer experts may fit on the GPU. Each call resets
 the history and seed. Pass both speaker tags in one call to carry dialogue history.
+Pass `stream=function` to `speak` to receive each piece as soon as it is ready. The function gets mono PCM16 bytes at
+44,100 Hz. Generation waits until it returns, so it should only queue or forward them.
 For voices, pass `SpeechSession(path, voices=[("narrator.wav", "The words spoken in the sample.")])`.
 They stay fixed until the context exits, which releases the model and codec.
 

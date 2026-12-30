@@ -109,6 +109,26 @@ class RecoveryTest(unittest.TestCase):
             check.observe(row * 0)
         self.assertEqual(check.count, 110)
 
+    def test_stream(self):
+        # A failed take has already been heard. The WAV and the rest of the stream hold accepted audio only.
+        def generate(model, text, **kw):
+            model.backbone.decode_start = time.perf_counter()
+            count, reason, code = self.script.pop(0)
+            frames = torch.full((count, 11), code)
+            for row in (frames[:1], *frames.split(1)):
+                model.audio_decoder.pause_check.observe(row)
+            return frames, reason
+
+        def piece(codec, codes, start):
+            return self.codec.from_indices(codes[None, :, start:])[0, 0]
+
+        self.script = [(20, "length", 1), (16, "eos", 2), (19, "eos", 3)]
+        pieces = []
+        with patch.object(d, "generate_drama3", generate), patch.object(d, "_piece", piece), \
+                patch.object(d, "_pcm16", lambda x: (int(x[0]), len(x) // 2048)):
+            d._utterance(self.model, self.codec, ("Wait. Leave.",), "Wait. Leave.", 20, 42, stream=pieces.append)
+        self.assertEqual(pieces, [(1, 8), (1, 8), (2, 8), (2, 8), (3, 8), (3, 8), (3, 3)])
+
     def test_silent_waveform_not_in_history(self):
         self.script = [(1, "eos", 0), (2, "eos", 3)]
         out = self.run_chunks("Hello")
@@ -172,7 +192,21 @@ class VoiceTest(unittest.TestCase):
                 return torch.ones((2, 11), dtype=torch.long), "eos"
 
             with patch.object(d, "generate_drama3", generate):
-                self.assertEqual(d._attempt(model, prompt, 5, NS(sample_rate=44100, frame_length=2048))[1], "eos")
+                watch = d._PauseCheck(NS(sample_rate=44100, frame_length=2048))
+                self.assertEqual(d._attempt(model, prompt, 5, watch)[1], "eos")
+
+
+@unittest.skipUnless(os.environ.get("BASALT_DRAMA3_PACK"), "needs a pack")
+class PieceTest(unittest.TestCase):
+    @torch.inference_mode()
+    def test_pieces_match_whole_take(self):
+        codec, _ = d._codec(d.ModelFile(os.environ["BASALT_DRAMA3_PACK"]), torch.device("cpu"), 64)
+        torch.manual_seed(5)
+        codes = torch.randint(0, 1024, (10, 40))
+        whole = codec.from_indices(codes[None].clone())[0, 0]
+        pieces = torch.cat([d._piece(codec, codes[:, :end], end - 8) for end in range(8, 41, 8)])
+        self.assertEqual(pieces.shape, whole.shape)
+        self.assertLess(float((pieces - whole).abs().max()), 1 / 32768)
 
 
 @unittest.skipUnless(os.environ.get("BASALT_DRAMA3_PACK"), "needs a pack and a free GPU")
