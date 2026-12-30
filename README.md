@@ -42,17 +42,16 @@ The single desktop used for all published Drama 3 measurements. Hardware illustr
 
 ### Measured speech performance
 
-| | |
-| --- | --- |
-| Throughput while speaking | 84.7 audio frames a second, 3.9 times real time (median of 100 short takes) |
-| Whole request, from the text to the finished WAV | 3.2 times real time on short texts, 3.5 times on a 28 s passage |
-| First sound of a stream | 0.31 s after the text |
-| Words | 195 of 200 short takes transcribed back to their text, the other five by a second speech recognizer |
-| Not measured | Sound quality against Fish's own runtime, Linux, other GPUs |
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/drama-3-speed-dark.svg"><img src="docs/img/drama-3-speed-light.svg" alt="Bar chart of the seconds of speech made each second: 3.5 with 1 text at once, 4.7 with 2, 5.6 with 4 and 5.9 with 8" width="720"></picture></p>
 
-Speeds are with the model loaded. How these were measured: [speed](docs/models/drama-3.md#speed), [speech checks](docs/precision/drama-3.md#speech-checks).
+- **Several texts at once:** add `--batch 2`, `4` or `8` to the command. Each text then takes longer by itself. With 4 it is still made
+  faster than you listen, with 8 it is not.
+- **One short text:** about 4 seconds of speech are ready in 1.4 seconds. Played while it is made, it starts after 0.3 seconds.
+- **Words:** 195 of 200 short takes were transcribed back to their text, the other five by a second speech recognizer.
+- **Not measured:** sound quality against Fish's own runtime, Linux, other GPUs.
 
-The single-stream speed measurements above use the loaded model on revision `07f70c22c` with 101 of 256 routed experts per layer cached in VRAM. Cold session setup took about 16 seconds; the figures are not cold-start throughput. The 23.84 GiB NVFP4 pack exceeds the 16 GB GPU's memory.
+Loading the model takes about 16 seconds more. The exact numbers and how they were measured: [speed](docs/models/drama-3.md#speed),
+[speech checks](docs/precision/drama-3.md#speech-checks).
 
 Expect other numbers elsewhere. Experts that are not in VRAM come from RAM, over PCIe or through the processor, so the speed depends on
 the card's memory, the PCIe link, the RAM and the processor, not on the GPU alone.
