@@ -3,6 +3,7 @@
 
 #include "basalt/core/pooled_kv.hpp"
 #include "basalt/dense/model.hpp"
+#include "basalt/kernels/moe_ffn.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -122,6 +123,7 @@ struct MoeScratch {
     uint16_t *xh = nullptr, *h16 = nullptr;   // a decode window's tensor-core experts: [tile][hidden] f16 rows, [tile * used][ff] f16 h
     unsigned long long* ptr = nullptr;   // moe_plan's groups: [tile * used] blobs, start [tile * used + 2], n_groups [1]
     int32_t *start = nullptr, *n_groups = nullptr;
+    kernels::moe::ExpertCopies copies;   // keep_experts': [tile * used] each, their number and its sum [1]
 };
 
 /// The prompt chunk's scratch (kChunk rows), its mixer and FFN buffers sharing memory.

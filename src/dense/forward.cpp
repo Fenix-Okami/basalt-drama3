@@ -51,7 +51,7 @@ void window_body(Model& m, SessionState& st, int T, int64_t pos, const kernels::
             win_attn(m, L, st.kc[(size_t) ai], st.vc[(size_t) ai], T, pos, s, st.kq[(size_t) ai], st.far_kv[(size_t) ai],
                      tree ? tree->mask : nullptr);
         }
-        win_ffn(m, L, T, s, features && L.experts_mapped ? &m.moe : nullptr);
+        win_ffn(m, L, T, s);
     }, s);
     if (m.lb > 0) return;   // the second card of a split has no head
     if (features) {
@@ -150,28 +150,27 @@ model::Result Session::prepare_features() {
     if (m_.o.sessions != 1 || m_.split || drafter_ || block_ || m_.wd.head.type != kTypeF8 || !m_.wd.head.row_scales)
         return fail("feature rows require a dedicated single-card decoder with an FP8 head");
     if (auto r = prepare(); !r.ok()) return r;
-    const auto& layers = m_.wd.layers;
-    if (std::none_of(layers.begin(), layers.end(), [](const Layer& l) { return l.experts_mapped; })) return {};
-
-    // A single row has one group per router slot. Its gathered blobs always have the same
-    // addresses, input row zero and destinations 0..K-1. No prompt chunk uses this scratch.
-    const int k = g_.moe_used;
-    const size_t blob = kernels::moe::blob_bytes(g_.n_embd, g_.moe_ff);
-    auto& stage = m_.moe;
-    if (!stage.gu || k <= 0 || blob > (size_t) kMoeTile * 2 * g_.moe_ff * sizeof(*stage.gu))
-        return fail("feature expert staging exceeds the prompt workspace");
-    std::vector<unsigned long long> ptr(k);
-    std::vector<int32_t> start(k + 1);
-    for (int i = 0; i < k; ++i) {
-        ptr[i] = (uintptr_t) stage.gu + (size_t) i * blob;
-        start[i] = i;
+    // Layers that keep their most used experts on the card start with their first ones there.
+    const size_t E = (size_t) g_.moe_experts, blob = kernels::moe::blob_bytes(g_.n_embd, g_.moe_ff);
+    std::vector<unsigned long long> at(E);
+    for (const Layer& L : m_.wd.layers) {
+        if (L.n_slots <= 0) continue;
+        for (size_t e = 0; e < E; ++e) at[e] = (uintptr_t) ((e < (size_t) L.n_slots ? L.expert_slots : L.experts) + e * blob);
+        if (cudaMemcpy(L.expert_slots, L.experts, L.n_slots * blob, cudaMemcpyDefault) != cudaSuccess ||
+            cudaMemcpy(L.expert_blobs, at.data(), E * sizeof(at[0]), cudaMemcpyHostToDevice) != cudaSuccess ||
+            cudaMemset(L.expert_scores, 0, E * sizeof(*L.expert_scores)) != cudaSuccess)
+            return fail("could not bring the first experts to the card");
     }
-    start[k] = k;
-    const bool copied = cudaMemcpyAsync(stage.ptr, ptr.data(), k * sizeof(*stage.ptr), cudaMemcpyHostToDevice, st_.stream) == cudaSuccess &&
-                        cudaMemcpyAsync(stage.start, start.data(), (k + 1) * sizeof(*stage.start), cudaMemcpyHostToDevice, st_.stream) == cudaSuccess &&
-                        cudaMemsetAsync(stage.tok, 0, k * sizeof(*stage.tok), st_.stream) == cudaSuccess;
-    if (cudaStreamSynchronize(st_.stream) != cudaSuccess || !copied)
-        return fail("could not initialize the feature expert plan");
+    if (E > 0 && cudaMemset(m_.wmoe.copies.total, 0, sizeof(*m_.wmoe.copies.total)) != cudaSuccess)
+        return fail("could not clear the experts' copy count");
+    return {};
+}
+
+model::Result Session::expert_copies(uint64_t& n) {
+    unsigned long long total = 0;
+    if (g_.moe_experts > 0 && cudaMemcpy(&total, m_.wmoe.copies.total, sizeof total, cudaMemcpyDeviceToHost) != cudaSuccess)
+        return fail("could not read the experts' copy count");
+    n = total;
     return {};
 }
 

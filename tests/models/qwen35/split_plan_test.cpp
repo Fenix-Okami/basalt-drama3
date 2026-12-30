@@ -124,6 +124,13 @@ int main() {
     check(resident_expert_layers(40, layer, keep + fit - 1, keep) == 18, "one byte short spills one more layer");
     check(resident_expert_layers(40, layer, keep - 1, keep) == 0, "no device room for experts");
     check(resident_expert_layers(41, layer, 32ull << 30, keep) == 41, "resident stack with drafter");
+    using basalt::models::qwen35::kept_experts;
+    check(kept_experts(40, 256, layer / 256, keep + basalt::core::cuda_malloc_bytes(40 * 45 * (layer / 256)), keep) == 45,
+          "the same number of experts kept in every layer");
+    check(kept_experts(40, 256, layer / 256, keep + basalt::core::cuda_malloc_bytes(40 * 45 * (layer / 256)) - 1, keep) == 44,
+          "one byte short keeps one fewer in every layer");
+    check(kept_experts(40, 256, layer / 256, 32ull << 30, keep) == 256 && kept_experts(40, 256, layer / 256, keep, keep) == 0,
+          "all experts or none");
     using basalt::models::qwen35::session_refusal;
     const auto why = session_refusal(1, 128, 1140ull << 20, 128ull << 20, 1152ull << 20);
     check(why.find("628 MiB short") != std::string::npos && why.find("max-running") == std::string::npos,

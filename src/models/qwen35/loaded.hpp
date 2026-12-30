@@ -70,7 +70,7 @@ private:
     bool plan_stage_memory(const dense::Weights& sw, std::string& err);
     bool layer(const GgufFile& gg, const dense::Geometry& g, int il, dense::Layer& L, std::string& err);
     bool moe_ffn(const GgufFile& gg, const dense::Geometry& g, const std::string& p, int il, dense::Layer& L, std::string& err);
-    bool plan_experts(const std::string& path, const dense::Geometry& g, bool mtp, int resident, std::string& err);
+    bool plan_experts(const std::string& path, const dense::Geometry& g, bool mtp, int resident, int slots, std::string& err);
     bool block_drafter(const GgufFile& gg, dense::BlockDrafter& d, int H, int n_layers, std::string& err);
     const uint16_t* bf16_concat(const GgufFile& gg, const std::string& a, int64_t ea, const std::string& b, int64_t eb,
                                 std::string& err);
@@ -105,7 +105,8 @@ private:
     uint8_t* experts_dev_ = nullptr;     // device-resident prefix of the layers' routed experts
     uint8_t* experts_host_ = nullptr;    // page-locked suffix, shared with the device
     uint8_t* experts_mapped_ = nullptr;
-    int resident_ = 0;
+    uint8_t* expert_slots_ = nullptr;    // or, with every expert in page-locked RAM, room on the device for slots_ of each layer
+    int resident_ = 0, slots_ = 0;
     uint64_t layer_bytes_ = 0;           // one layer's
     core::LoadPlan plan_;                // the model's reads, for the start's one pass
     core::LoadPlan stage_plan_;          // the prompt split's, joined once its stage's memory is held

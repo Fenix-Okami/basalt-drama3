@@ -68,8 +68,11 @@ struct Layer {
     // blobs (kernels/moe_ffn.hpp)
     const uint16_t* router = nullptr;
     const uint8_t* experts = nullptr;
-    const unsigned long long* expert_blobs = nullptr;   ///< device [moe_experts]: each expert's blob address (moe_plan's)
-    bool experts_mapped = false;   ///< the expert blobs reside in page-locked host memory
+    unsigned long long* expert_blobs = nullptr;   ///< device [moe_experts]: each expert's blob address (moe_plan's)
+    // a layer that keeps its most used experts on the card (kernels::moe::keep_experts), `experts` being mapped host memory
+    uint8_t* expert_slots = nullptr;    ///< device [n_slots] blobs
+    float* expert_scores = nullptr;     ///< device [moe_experts]
+    int n_slots = 0;
 };
 
 /// The drafter layer a pack may carry (multi-token prediction): fc(concat(norm_e(embed(next)), norm_h(hidden))),

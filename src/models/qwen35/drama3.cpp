@@ -4,6 +4,7 @@
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/log.hpp"
 #include "dense/session_internal.hpp"
 #include "models/qwen35/adapter.hpp"
 
@@ -71,6 +72,7 @@ struct Drama3Session {
     basalt::model::Started started;
     basalt::dense::Session* decoder = nullptr;
     int device = 0, context = 0, pos = 0;
+    uint64_t rows = 0;
 };
 
 extern "C" const char* drama3_error(void) { return last_error; }
@@ -114,6 +116,7 @@ extern "C" Drama3Session* drama3_open(const char* pack, int context, int device)
         req.max_context = context;
         req.kv = "fp16";
         req.kv_resident = context;  // one fixed cache, no prompt-chunk workspace
+        req.feature_rows = true;
         check(adapter->start(req, session->started));
         session->decoder = dynamic_cast<dense::Session*>(session->started.sessions.at(0).get());
         require(session->decoder != nullptr, "expected a single dense decoder");
@@ -153,6 +156,7 @@ int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool
             require(finite_rows(scores, kCodes + 1), "non-finite backbone scores");
         }
         h->pos = pos + n;
+        h->rows += (uint64_t) n;
     });
 }
 }  // namespace
@@ -176,5 +180,9 @@ extern "C" int drama3_step_cuda(Drama3Session* h, const float* row, float* hidde
 extern "C" void drama3_close(Drama3Session* h) {
     if (!h) return;
     const basalt::core::OnDevice on(h->device);
+    uint64_t copies = 0;
+    if (h->rows > 0 && h->decoder->expert_copies(copies).ok())
+        basalt::log::info("basalt drama3", "%llu rows, %.1f experts a row copied from RAM to the card",
+                          (unsigned long long) h->rows, (double) copies / (double) h->rows);
     delete h;
 }

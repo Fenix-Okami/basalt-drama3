@@ -8,6 +8,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <cmath>
 #include <cstdlib>
 
 namespace basalt::kernels::moe {
@@ -15,6 +16,7 @@ namespace {
 
 constexpr int kMaxExperts = 512;       // top_k's shared probabilities
 constexpr int kMaxUsed = 16;
+constexpr int kCopyBlocks = 384, kCopyThreads = 256;   // copy_kernel: enough loads in flight to fill the bus
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -108,6 +110,65 @@ __global__ void __launch_bounds__(1024) group_kernel(const int32_t* __restrict__
         tok[at] = i / n_used;
         dst[at] = i;
         exp[at] = e;
+    }
+}
+
+// A block with a thread an expert. A chosen expert that is not on the card (a miss) takes the slot of the kept one whose score
+// ranks as the miss does among the misses. What the kernel before writes (idx) is not __restrict__: such a load may be moved
+// above the wait.
+__global__ void __launch_bounds__(kMaxExperts) keep_kernel(const int32_t* idx, int pairs, KeptExperts k, float decay, ExpertCopies c) {
+    __shared__ int s_used[kMaxExperts], s_miss[kMaxExperts];
+    __shared__ float s_key[kMaxExperts];   // the score of a kept expert no row chose, else infinity
+    __shared__ unsigned long long s_slot[kMaxExperts];
+    pdl_wait();
+    const int e = threadIdx.x;
+    s_used[e] = 0;
+    __syncthreads();
+    for (int i = e; i < pairs; i += blockDim.x) s_used[idx[i]] = 1;
+    __syncthreads();
+    const bool in = e < k.n_expert;
+    const unsigned long long home = (unsigned long long) k.home + (size_t) e * k.blob;
+    const bool used = s_used[e] != 0, kept = in && k.blobs[e] != home, miss = used && !kept, spare = kept && !used;
+    const float score = in ? k.scores[e] * decay + (used ? 1.0f : 0.0f) : 0.0f;
+    if (in) k.scores[e] = score;
+    s_miss[e] = miss;
+    s_key[e] = spare ? score : INFINITY;
+    __syncthreads();
+    int misses = 0, spares = 0, rank = 0;
+    for (int j = 0; j < k.n_expert; ++j) {
+        misses += s_miss[j];
+        spares += s_key[j] < INFINITY;
+        rank += miss ? s_miss[j] && j < e : s_key[j] < score || (s_key[j] == score && j < e);
+    }
+    const int n = misses < spares ? misses : spares;
+    if (spare && rank < n) {
+        s_slot[rank] = k.blobs[e];
+        k.blobs[e] = home;
+    }
+    __syncthreads();
+    if (miss && rank < n) {
+        c.from[rank] = home;
+        c.to[rank] = k.blobs[e] = s_slot[rank];
+    }
+    if (e == 0) {
+        *c.n = n;
+        *c.total += n;
+    }
+}
+
+// The copies in pieces of one load a thread, dealt out in turn over the grid whatever the copies' number.
+__global__ void __launch_bounds__(kCopyThreads) copy_kernel(ExpertCopies c, int words) {
+    pdl_wait();
+    const int n = *c.n, pieces = (words + kCopyThreads - 1) / kCopyThreads;
+    int at = blockIdx.x;   // the block's next piece, counted from copy i's first
+    for (int i = 0; i < n; ++i) {
+        const uint4* from = reinterpret_cast<const uint4*>(c.from[i]);
+        uint4* to = reinterpret_cast<uint4*>(c.to[i]);
+        for (; at < pieces; at += gridDim.x) {
+            const int w = at * kCopyThreads + threadIdx.x;
+            if (w < words) to[w] = from[w];
+        }
+        at -= pieces;
     }
 }
 
@@ -211,6 +272,21 @@ void group(const int32_t* idx, int T, int n_used, int n_expert, int32_t* bounds,
     }
     group_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(idx, T * n_used, n_used, n_expert, bounds, tok, dst, exp);
     check("moe group");
+}
+
+void keep_experts(const int32_t* idx, int pairs, const KeptExperts& k, const ExpertCopies& c, void* stream) {
+    if (pairs <= 0) return;
+    if (k.n_expert > kMaxExperts || k.blob % sizeof(uint4) != 0) {
+        basalt::log::error("basalt", "moe keep_experts: %d experts of %zu bytes (at most %d, whole 16-byte words)", k.n_expert,
+                           k.blob, kMaxExperts);
+        std::abort();
+    }
+    const cudaStream_t s = (cudaStream_t) stream;
+    launch_pdl(keep_kernel, dim3(1), dim3(k.n_expert <= 256 ? 256 : kMaxExperts), 0, s, idx, pairs, k, exp2f(-1.0f / kKeepRows), c);
+    check("moe keep_experts");
+    launch_pdl(copy_kernel, dim3(kCopyBlocks), dim3(kCopyThreads), 0, s, c, (int) (k.blob / sizeof(uint4)));
+    check("moe keep_experts/copy");
+    pdl_state().plain = pdl_state().on ? 1 : 0;
 }
 
 void combine(uint16_t* resid, const float* y, const float* wgt, const float* sgate, int ld, const float* shared, int T, int n_used,

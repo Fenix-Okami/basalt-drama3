@@ -74,7 +74,7 @@ with SpeechSession("../Speech/models/Drama-3-NVFP4-Oct29.basalt") as speaker:
 ```
 
 The first call warms the CUDA graphs. The session reserves room for the waveform codec
-and a full dialogue prompt, so fewer expert layers may fit on the GPU. Each call resets
+and a full dialogue prompt, so fewer experts may fit on the GPU. Each call resets
 the history and seed. Pass both speaker tags in one call to carry dialogue history.
 Exiting the context releases the model and codec.
 
@@ -182,8 +182,8 @@ The CUDA graph test will be skipped.
 & $py -B -m unittest discover -s tests/models/qwen35 -p drama3_reliability.py
 ```
 
-Run the routed expert test on an idle GPU. It compares single rows
-staged from mapped RAM with a batch using the same experts already resident in VRAM.
+Run the routed expert test on an idle GPU. It compares single rows, whose experts are copied from
+mapped RAM as they are needed, with a batch using the same experts already resident in VRAM.
 
 ```powershell
 .\build\Release\qwen35_moe_parity_test.exe $pack 256
@@ -195,12 +195,15 @@ The [converter](../../tools/convert/checkpoint_drama3.py) rounds every routed pr
 one FP32 scale per matrix and picks the UE4M3 scale with the least squared error for every 16 values. It writes
 them in Basalt's gate, up and down layout and adds 128 zero bytes per expert to reach the 1,769,616-byte
 stride. The backbone uses Q8_0 projections, BF16 token embeddings and an FP8 output head.
-The [Qwen3.5 MoE engine](qwen36-35b-a3b.md) places as many expert layers as fit in VRAM
-and maps the remaining layers in system RAM. For each of these layers, the speech decoder
-gathers just the eight selected expert blobs into a 13.5 MiB region of the unused prompt
-workspace. It runs the same W4A16 products from these slots, then reuses them for the next
-layer. Routing and the gather stay inside the native CUDA graph. Leave enough free RAM for
-the mapped layers and the audio runtime.
+The [Qwen3.5 MoE engine](qwen36-35b-a3b.md) maps every expert in system RAM, 16.9 GiB in all. The VRAM
+left after the other weights is divided evenly between the layers, and each layer keeps copies
+of its most used experts there. When a row needs an expert that has no copy, the GPU copies it from
+RAM over the least used one, then runs the same W4A16 products. An expert's use counts half as much
+after 32 rows, so the copies follow the text, the voice and the language. The output does not
+depend on which experts have copies. Routing and copying stay inside the native CUDA graph. At exit
+the log gives the average number of experts copied for each row. With room for fewer than eight
+experts a layer, the GPU reads them in place, which is much slower. If every expert fits in VRAM,
+they all stay there. Leave enough free RAM for the experts and the audio runtime.
 
 The [native API](../../include/basalt/models/qwen35/drama3.h) adapts the
 [Basalt-ERIS interface](https://github.com/Fenix-Okami/Basalt-ERIS/blob/ca446fdc06ad450278e8c765724c0efa10ccf607/docs/model-file/drama3.md).

@@ -46,6 +46,26 @@ void top_k(const float* logits, int ld, int T, int n_expert, int n_used, int32_t
 /// dst[i] and its expert exp[i].  The entries of an expert are in no fixed order.  T * n_used at most 32768.
 void group(const int32_t* idx, int T, int n_used, int n_expert, int32_t* bounds, int32_t* tok, int32_t* dst, int32_t* exp, void* stream);
 
+/// A layer whose experts all lie in mapped host memory and whose most used ones also have a copy on the card: each expert's
+/// address now (its copy's, or home + e * blob) and its score, the rows that chose it with a half-life of kKeepRows calls.
+struct KeptExperts {
+    const uint8_t* home = nullptr;
+    size_t blob = 0;                       // a multiple of 16
+    int n_expert = 0;                      // at most 512
+    unsigned long long* blobs = nullptr;   // device [n_expert]
+    float* scores = nullptr;               // device [n_expert]
+};
+constexpr int kKeepRows = 32;
+/// The copies of one keep_experts call: from and to [pairs], n [1], and the sum of n over the calls, total [1] (device).
+struct ExpertCopies {
+    unsigned long long *from = nullptr, *to = nullptr, *total = nullptr;
+    int32_t* n = nullptr;
+};
+/// Copies the experts of idx [pairs] that are not on the card over those with the lowest scores that idx does not name, and
+/// updates blobs and scores. With fewer copies on the card than idx needs, the rest keep their home address. A programmatic
+/// dependent (pdl.hpp); the launch after it goes plain, since a product may read its weights before its pdl_wait.
+void keep_experts(const int32_t* idx, int pairs, const KeptExperts& k, const ExpertCopies& c, void* stream);
+
 /// A decode window's experts on tensor cores (FP32 accumulation; kernels/cuda/expert_tile.cuh), hidden 2048 and width 512
 /// (or 256 for tensor-parallel shards): the normed rows x [rows][hidden] (FP32), moe_plan's groups (expert_plan.hpp;
 /// blobs: each expert's address), then h [entry][ff] (at xh_pos) and y [pair][hidden] (FP32, the pair p = t * n_used + k).

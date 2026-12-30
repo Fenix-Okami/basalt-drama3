@@ -35,7 +35,8 @@ ExpertPlan expert_plan(const GgufFile& gg, const dense::Geometry& g, const dense
     const uint64_t keep = reserve + kStartMargin + copies + dense::pool_spare_bytes(o)
                           + std::max(dense::shared_bytes(g, o), dense::start_scratch_bytes(g, o, {}))
                           + slots * (session + dense::kSessionGraphs);
-    return {resident_expert_layers(layers, layer, free, keep), copies};
+    return {resident_expert_layers(layers, layer, free, keep),
+            kept_experts(layers, g.moe_experts, layer / (uint64_t) g.moe_experts, free, keep), copies};
 }
 
 // gpu-mode split (plan_cards, split_spec): the layers cut by the shares over each layer's weights and cells, every card

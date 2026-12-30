@@ -457,8 +457,8 @@ size_t moe_scratch_bytes(const Geometry& g, size_t R, bool grouped) {
     const size_t a4x = grouped ? prefill::fp4::token_bytes((int64_t) R, 2 * (int64_t) H) : 0;
     const size_t a4h = grouped ? prefill::fp4::a4_bytes((int64_t) P, 2 * (int64_t) F, (int) E) : 0;
     const size_t gsx = grouped ? R : 0, gsh = grouped ? prefill::fp4::scale_count((int64_t) P, (int) E) : 0;
-    const size_t tile = R * H * 2 + P * F * 2 + P * 8 + (P + 3) * 4;
-    return floats * 4 + 4 * P * 4 + 3 * (E + 1) * 4 + a4x + a4h + (gsx + gsh) * 4 + tile + 22 * 256;
+    const size_t tile = R * H * 2 + P * F * 2 + P * 8 + (P + 3) * 4, copies = 2 * P * 8 + 12;
+    return floats * 4 + 4 * P * 4 + 3 * (E + 1) * 4 + a4x + a4h + (gsx + gsh) * 4 + tile + copies + 26 * 256;
 }
 
 // A routed-expert layer's scratch for R rows at a time; `grouped`: also the grouped FP4 products' buffers (a prompt chunk's).
@@ -492,7 +492,11 @@ bool moe_scratch(const Model& m, Arena& arena, MoeScratch& ms, size_t R, bool gr
     ms.ptr = arena.take<unsigned long long>(P);
     ms.start = arena.take<int32_t>(P + 2);
     ms.n_groups = arena.take<int32_t>(1);
-    return ms.n_groups != nullptr;
+    ms.copies.from = arena.take<unsigned long long>(P);
+    ms.copies.to = arena.take<unsigned long long>(P);
+    ms.copies.total = arena.take<unsigned long long>(1);
+    ms.copies.n = arena.take<int32_t>(1);
+    return ms.copies.n != nullptr;
 }
 }  // namespace
 
