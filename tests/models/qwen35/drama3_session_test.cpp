@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -20,6 +21,7 @@ namespace {
 constexpr int32_t ids[] = {248045, 8678, 198, 13761, 279, 3766, 1414, 310, 8540, 248046, 198,
                            248045, 846, 198, 248083, 21251, 13, 248046, 198, 248045, 74455, 198, 248081};
 constexpr int n = (int) std::size(ids), width = 2048;
+constexpr int turns = 25;   // of the prompt repeated: more rows than one call runs together
 
 void check(int status) {
     if (status != 0) throw std::runtime_error(drama3_error());
@@ -102,8 +104,12 @@ int main(int argc, char** argv) try {
     }
     auto rows = embeddings(path);
     using Handle = std::unique_ptr<Drama3Session, decltype(&drama3_close)>;
-    Handle h(drama3_open(path, n, 0, 0), drama3_close);
+    Handle h(drama3_open(path, n * turns, 0, 0), drama3_close);
     if (!h) throw std::runtime_error(drama3_error());
+    const auto step_all = [&](const float* in, int count, float* out, float* scores) {
+        check(drama3_prefill_embeddings(h.get(), in, 1, out, scores));
+        for (int i = 1; i < count; ++i) check(drama3_step(h.get(), in + i * width, out + i * width, scores));
+    };
     std::vector<float> hidden(n * width), cached(n * width);
     std::array<float, 4097> logits{}, scores{};
     if (!drama3_step(h.get(), rows.data(), cached.data(), scores.data()))
@@ -116,24 +122,30 @@ int main(int argc, char** argv) try {
     const auto top = std::max_element(logits.begin(), logits.end()) - logits.begin();
     if (top != 1 + 250147 - 248099) throw std::runtime_error("first semantic prediction differs from the Hello fixture");
     std::printf("first semantic prediction: %d\n", int(top) - 1 + 248099);
-    constexpr int prefix = 1;   // compare every prompt window with single-row feedback
-    check(drama3_prefill_embeddings(h.get(), rows.data(), prefix, cached.data(), scores.data()));
-    for (int i = prefix; i < n; ++i)
-        check(drama3_step(h.get(), rows.data() + i * width, cached.data() + i * width, scores.data()));
+    step_all(rows.data(), n, cached.data(), scores.data());
     if (hidden != cached || logits != scores) throw std::runtime_error("cached feedback differs from the token prompt");
+    {
+        std::vector<float> many, together((size_t) turns * hidden.size()), alone(together.size());
+        for (int t = 0; t < turns; ++t) many.insert(many.end(), rows.begin(), rows.end());
+        std::array<float, 4097> last{};
+        check(drama3_prefill_embeddings(h.get(), many.data(), n * turns, together.data(), last.data()));
+        step_all(many.data(), n * turns, alone.data(), scores.data());
+        if (together != alone || last != scores) throw std::runtime_error("the rows of a long prompt differ from single rows");
+    }
     if (!drama3_step(h.get(), rows.data(), cached.data(), scores.data()))
         throw std::runtime_error("accepted a step beyond the context");
     cuda_rows(h.get(), rows, hidden, logits, false);
     cuda_rows(h.get(), rows, hidden, logits, true);
-    rows[0] = std::numeric_limits<float>::quiet_NaN();
+    const float first = std::exchange(rows[0], std::numeric_limits<float>::quiet_NaN());
     if (!drama3_prefill_embeddings(h.get(), rows.data(), 1, cached.data(), scores.data()))
         throw std::runtime_error("accepted a non-finite embedding");
+    rows[0] = first;
     std::printf("ok: %d hidden rows and %zu scores, host and both CUDA streams agree\n", n, scores.size());
-    // The CPU's share rounds the rows its experts read, so they come close to the card's alone.
+    // The CPU takes its share of single rows. It rounds them, so they come close to the card's alone.
     h.reset();
     h.reset(drama3_open(path, n, 0, 1));
     if (!h) throw std::runtime_error(drama3_error());
-    check(drama3_prefill(h.get(), ids, n, cached.data(), scores.data()));
+    step_all(rows.data(), n, cached.data(), scores.data());
     double apart = 0, size = 0;
     for (size_t i = 0; i < hidden.size(); ++i) {
         apart += (cached[i] - hidden[i]) * (cached[i] - hidden[i]);

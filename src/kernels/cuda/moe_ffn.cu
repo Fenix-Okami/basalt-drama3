@@ -196,6 +196,59 @@ __global__ void __launch_bounds__(kMaxExperts) keep_kernel(const int32_t* idx, i
     if (e == 0) doorbell_store_release(&h.bell->ring, ++*h.rings);
 }
 
+// A block with a thread an expert. The rows' uses are summed in fixed point, so that the scores do not depend on their order.
+__global__ void __launch_bounds__(kMaxExperts) load_kernel(const int32_t* idx, int rows, int used, int pass, int most, bool share,
+                                                           float decay, KeptExperts k, ExpertCopies c, int32_t* left,
+                                                           unsigned long long* now) {
+    __shared__ uint32_t s_uses[kMaxExperts];
+    __shared__ float s_score[kMaxExperts];
+    __shared__ int s_side[kMaxExperts];   // 1: to bring to the card, -1: a slot to take
+    __shared__ unsigned long long s_slot[kMaxExperts];
+    pdl_wait();
+    const int e = threadIdx.x;
+    s_uses[e] = 0;
+    s_side[e] = 0;
+    __syncthreads();
+    if (pass == 0)
+        for (int i = e; i < rows * used; i += blockDim.x)
+            atomicAdd(&s_uses[idx[i]], (uint32_t) (65536.0f * powf(decay, (float) (rows - 1 - i / used)) + 0.5f));
+    __syncthreads();
+    if (e >= k.n_expert) {
+        __syncthreads();
+        __syncthreads();
+        return;
+    }
+    if (pass == 0) k.scores[e] = k.scores[e] * powf(decay, (float) rows) + (float) s_uses[e] / 65536.0f;
+    const unsigned long long home = (unsigned long long) k.home + (size_t) e * k.blob, away = share ? 0ull : home;
+    const bool need = pass == 0 ? s_uses[e] != 0 : left[e] != 0, kept = k.blobs[e] != away;
+    const float score = s_score[e] = k.scores[e];
+    const int side = s_side[e] = need && !kept ? 1 : kept && !need ? -1 : 0;
+    __syncthreads();
+    int rank = 0, wanted = 0, spare = 0;
+    for (int i = 0; i < k.n_expert; ++i) {
+        wanted += s_side[i] == 1;
+        spare += s_side[i] == -1;
+        rank += s_side[i] == side && (s_score[i] < score || (s_score[i] == score && i < e));
+    }
+    const int n = min(min(wanted, spare), pass == 0 ? k.n_expert : most);
+    if (side == -1 && rank < n) {
+        s_slot[rank] = k.blobs[e];
+        k.blobs[e] = away;
+    }
+    __syncthreads();
+    const bool load = side == 1 && rank < n, here = need && (kept || load);
+    if (load) {
+        c.from[rank] = home;
+        c.to[rank] = k.blobs[e] = s_slot[rank];
+    }
+    now[e] = here ? k.blobs[e] : 0ull;
+    left[e] = need && !here;
+    if (e == 0) {
+        *c.n = n;
+        *c.total += n;
+    }
+}
+
 // A block a pair.
 __global__ void __launch_bounds__(256) take_kernel(const int32_t* idx, const unsigned long long* blobs, HostShare h, float* y, int hidden) {
     pdl_wait();
@@ -327,22 +380,39 @@ void group(const int32_t* idx, int T, int n_used, int n_expert, int32_t* bounds,
 }
 
 namespace {
-void keep(const int32_t* idx, int pairs, const KeptExperts& k, int rows, float gain, const ExpertCopies& c, const float* x, int hidden,
-          const HostShare& h, void* stream) {
-    if (pairs <= 0) return;
-    if (k.n_expert > kMaxExperts || k.blob % sizeof(uint4) != 0) {
-        basalt::log::error("basalt", "moe keep_experts: %d experts of %zu bytes (at most %d, whole 16-byte words)", k.n_expert,
-                           k.blob, kMaxExperts);
-        std::abort();
-    }
-    launch_pdl(keep_kernel, dim3(1), dim3(k.n_expert <= 256 ? 256 : kMaxExperts), 0, (cudaStream_t) stream, idx, pairs, k,
-               exp2f(-1.0f / rows), gain, c, x, hidden, h);
-    check("moe keep_experts");
+void check_kept(const KeptExperts& k) {
+    if (k.n_expert <= kMaxExperts && k.blob % sizeof(uint4) == 0) return;
+    basalt::log::error("basalt", "moe keep_experts: %d experts of %zu bytes (at most %d, whole 16-byte words)", k.n_expert, k.blob,
+                       kMaxExperts);
+    std::abort();
+}
+
+void copy(const KeptExperts& k, const ExpertCopies& c, void* stream) {
     launch_pdl(copy_kernel, dim3(kCopyBlocks), dim3(kCopyThreads), 0, (cudaStream_t) stream, c, (int) (k.blob / sizeof(uint4)));
     check("moe keep_experts/copy");
     pdl_state().plain = pdl_state().on ? 1 : 0;
 }
+
+void keep(const int32_t* idx, int pairs, const KeptExperts& k, int rows, float gain, const ExpertCopies& c, const float* x, int hidden,
+          const HostShare& h, void* stream) {
+    if (pairs <= 0) return;
+    check_kept(k);
+    launch_pdl(keep_kernel, dim3(1), dim3(k.n_expert <= 256 ? 256 : kMaxExperts), 0, (cudaStream_t) stream, idx, pairs, k,
+               exp2f(-1.0f / rows), gain, c, x, hidden, h);
+    check("moe keep_experts");
+    copy(k, c, stream);
+}
 }  // namespace
+
+void load_experts(const int32_t* idx, int rows, int used, int pass, int most, bool share, const KeptExperts& k, const ExpertCopies& c,
+                  int32_t* left, unsigned long long* now, void* stream) {
+    if (rows <= 0) return;
+    check_kept(k);
+    launch_pdl(load_kernel, dim3(1), dim3(k.n_expert <= 256 ? 256 : kMaxExperts), 0, (cudaStream_t) stream, idx, rows, used, pass, most,
+               share, exp2f(-1.0f / (share ? kShareRows : kKeepRows)), k, c, left, now);
+    check("moe load_experts");
+    copy(k, c, stream);
+}
 
 void keep_experts(const int32_t* idx, int pairs, const KeptExperts& k, const ExpertCopies& c, void* stream) {
     keep(idx, pairs, k, kKeepRows, -INFINITY, c, nullptr, 0, {}, stream);

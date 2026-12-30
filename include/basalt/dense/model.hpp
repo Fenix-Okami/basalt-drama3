@@ -163,6 +163,7 @@ struct Options {
     bool kv_pool = false;
     /// With the KV pool: --kv-pool full|N, the KV held from start as a floor (core/kv_floor.hpp; 0: none, the pool is elastic).
     int64_t kv_floor = 0;
+    bool feature_rows = false;          ///< the one session only runs Session::features: no prompt chunk's workspaces
     int head_first = 0;                 ///< the first vocabulary row whose head weights are on the card
     /// The layers this card holds and runs, [layer_begin, layer_end) (layer_end 0: to the last); its sessions keep the cells
     /// and recurrent state of those layers only.

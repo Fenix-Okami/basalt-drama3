@@ -498,6 +498,26 @@ bool moe_scratch(const Model& m, Arena& arena, MoeScratch& ms, size_t R, bool gr
     ms.copies.n = arena.take<int32_t>(1);
     return ms.copies.n != nullptr;
 }
+
+size_t feature_bytes(const Geometry& g) {
+    const size_t R = kFeatureRows;
+    return R * g.n_embd * 10 + R * 4 * 7 + (size_t) g.moe_experts * 12 + 8 * 256;
+}
+bool feature_scratch(Model& m) {
+    const size_t R = kFeatureRows, H = (size_t) m.g.n_embd, E = (size_t) m.g.moe_experts;
+    FeatureScratch& f = m.fs;
+    if (!m.pre_arena.reserve(feature_bytes(m.g))) return false;
+    f.x = m.pre_arena.take<uint16_t>(R * H);
+    f.xn = m.pre_arena.take<float>(R * H);
+    f.shared = m.pre_arena.take<float>(R * H);
+    f.tok = m.pre_arena.take<int32_t>(R);
+    f.pos = m.pre_arena.take<int32_t>(R * 3);
+    f.pos0 = m.pre_arena.take<int32_t>(R * 2);
+    f.keep = m.pre_arena.take<int32_t>(R);
+    f.left = m.pre_arena.take<int32_t>(E);
+    f.now = m.pre_arena.take<unsigned long long>(E);
+    return f.now != nullptr;
+}
 }  // namespace
 
 uint64_t position_bytes(const Geometry& g, const Options& o) {
@@ -513,6 +533,9 @@ uint64_t start_scratch_bytes(const Geometry& g, const Options& o, const BlockDra
     const int rows = window_rows(o.sessions);
     // one allocation each (the arenas and the cell buffers), as the start makes them
     const auto one = [](uint64_t bytes) { return core::cuda_malloc_bytes(bytes); };
+    if (o.feature_rows)
+        return one(window_bytes(g, BlockDrafter{}, o.max_context, rows)) + one(feature_bytes(g)) +
+               one(moe_scratch_bytes(g, kFeatureRows, false)) + one(moe_scratch_bytes(g, (size_t) rows, false));
     uint64_t b = one(window_bytes(g, o.drafter == Drafter::Block ? bd : BlockDrafter{}, o.max_context, rows)) +
                  one(chunk_bytes(g, prompt_chunk_rows(g, o.max_context)));
     if (g.moe_experts > 0) b += one(moe_scratch_bytes(g, kMoeTile, true)) + one(moe_scratch_bytes(g, (size_t) rows, false));
@@ -681,13 +704,17 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
                           (double) m->encoder->weights_bytes() / 1073741824.0,
                           m->encoder->weights_pinned() ? "page-locked" : "pageable");
     }
-    if (g.moe_experts > 0 && (!moe_scratch(*m, m->moe_arena, m->moe, kMoeTile, true) ||
+    if (g.moe_experts > 0 && (!moe_scratch(*m, m->moe_arena, m->moe, o.feature_rows ? kFeatureRows : kMoeTile, !o.feature_rows) ||
                               !moe_scratch(*m, m->wmoe_arena, m->wmoe, (size_t) m->rows, false))) {
         err = o.arch + ": out of device memory for the routed experts' scratch";
         return nullptr;
     }
     if (!m->dec_arena.reserve(window_bytes(g, o.drafter == Drafter::Block ? w.dflash : BlockDrafter{}, o.max_context, m->rows))) {
         err = o.arch + ": out of device memory for the decode scratch";
+        return nullptr;
+    }
+    if (o.feature_rows && !feature_scratch(*m)) {
+        err = o.arch + ": out of device memory for the feature rows' scratch";
         return nullptr;
     }
     const size_t W = (size_t) m->rows, H = (size_t) g.n_embd, AQ = (size_t) g.n_head * g.head_dim, KV = (size_t) g.n_kv * g.head_dim;

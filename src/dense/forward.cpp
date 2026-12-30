@@ -230,9 +230,14 @@ model::Result Session::features(const FeatureRows& rows) {
     } drain{stream};
     std::string err;
     const size_t H = g_.n_embd;
-    for (int i = 0; i < rows.count; ++i) {
+    for (int i = 0, n = 0; i < rows.count; i += n) {
         const auto pos = rows.pos + i;
         if (auto r = settle(pos); !r.ok()) return r;
+        n = std::min(rows.count - i, kFeatureRows);
+        if (n > 1) {
+            if (!forward_features(m_, st_, rows, i, n, err)) return fail(err);
+            continue;
+        }
         const auto* token = rows.tokens ? rows.tokens + i : nullptr;
         const auto p = static_cast<int32_t>(pos);
         const int32_t pos3[] = {p, p, p};
