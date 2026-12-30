@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 constexpr int kHidden = 2048, kVocab = 252288, kEos = 248046, kStart = 248099, kCodes = 4096;
@@ -73,6 +74,8 @@ struct Drama3Session {
     basalt::dense::Session* decoder = nullptr;
     int device = 0, context = 0, pos = 0;
     uint64_t rows = 0;
+    int kept = 0;   // the position of `state`, 0 without one
+    std::vector<uint8_t> state;
 };
 
 extern "C" const char* drama3_error(void) { return last_error; }
@@ -149,7 +152,8 @@ int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool
         batch.logits[1] = {kStart - kFirst, kCodes, scores + 1};
         batch.device = device;
         batch.stream = stream;
-        h->pos = 0;  // a failed forward requires a fresh prefill
+        h->pos = 0;  // a failed forward requires a fresh prefill or a rewind
+        if (reset) h->kept = 0;
         check(h->decoder->features(batch));
         if (!device) {
             require(finite_rows(hidden, (size_t) n * kHidden), "non-finite backbone hidden row");
@@ -174,8 +178,26 @@ extern "C" int drama3_prefill_embeddings_cuda(Drama3Session* h, const float* row
                                                 float* scores, void* stream) {
     return forward(h, nullptr, rows, n, true, hidden, scores, true, stream);
 }
-extern "C" int drama3_step_cuda(Drama3Session* h, const float* row, float* hidden, float* scores, void* stream) {
-    return forward(h, nullptr, row, 1, false, hidden, scores, true, stream);
+extern "C" int drama3_step_cuda(Drama3Session* h, const float* rows, int n, float* hidden, float* scores, void* stream) {
+    return forward(h, nullptr, rows, n, false, hidden, scores, true, stream);
+}
+extern "C" int drama3_keep(Drama3Session* h) {
+    return checked([&] {
+        require(h && h->pos > 0, "prefill before keeping the state");
+        const basalt::core::OnDevice on(h->device);
+        h->kept = 0;
+        check(h->decoder->keep_features(h->pos, h->state));
+        h->kept = h->pos;
+    });
+}
+extern "C" int drama3_rewind(Drama3Session* h) {
+    return checked([&] {
+        require(h && h->kept > 0, "no kept state");
+        const basalt::core::OnDevice on(h->device);
+        h->pos = 0;
+        check(h->decoder->rewind_features(h->state));
+        h->pos = h->kept;
+    });
 }
 extern "C" void drama3_close(Drama3Session* h) {
     if (!h) return;

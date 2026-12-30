@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
+import soundfile
 import torch
 
 from src.models.qwen35 import drama3 as d
@@ -14,14 +15,14 @@ from src.models.qwen35 import drama3 as d
 
 class RecoveryTest(unittest.TestCase):
     def setUp(self):
-        self.model = NS(tokenizer=None, backbone=NS(device=torch.device("cpu")), audio_decoder=NS(),
+        self.model = NS(tokenizer=None, backbone=NS(device=torch.device("cpu"), keep=False), audio_decoder=NS(),
                         config=NS(audio_decoder=NS(vocab_size=4096)))
         self.codec = NS(sample_rate=44100, frame_length=2048,
                         from_indices=lambda x: x[:, :1].float().repeat_interleave(2048, dim=-1))
-        self.enterContext(patch.object(d, "_codec", return_value=self.codec))
+        self.enterContext(patch.object(d, "_codec", return_value=(self.codec, [])))
         self.calls, self.history, self.script = [], [], []
 
-        def prompt(text, tokenizer, cfg, history):
+        def prompt(text, tokenizer, cfg, history, voices=()):
             self.history.append((text, [s for s, _ in next(history.candidates())]))
             return text
 
@@ -140,6 +141,35 @@ class RecoveryTest(unittest.TestCase):
             for n in (0, 2049):
                 with self.assertRaises(ValueError):
                     d.SpeechSession("unused", max_frames=n)
+
+
+class VoiceTest(unittest.TestCase):
+    def test_sample(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "voice.wav"
+            tone = torch.sin(torch.arange(22050) * .1) * .5
+            soundfile.write(path, torch.stack((tone, tone), 1).numpy(), 22050)
+            audio = d._sample(path, 44100)
+            self.assertEqual(audio.shape, (44100,))
+            self.assertAlmostEqual(float(audio.abs().max()), .5, delta=.02)
+            soundfile.write(path, (tone * 0).numpy(), 22050)
+            with self.assertRaisesRegex(ValueError, "no speech"):
+                d._sample(path, 44100)
+
+    def test_voice_is_its_own_prompt_chunk(self):
+        # Column 0 of a system message with one audio row, then two user turns. 7 opens every message.
+        prompt = torch.tensor([7, 1, 2, 300, 9, 7, 3, 9, 7, 4])[:, None].repeat(1, 11)
+        for keep, size in ((True, 5), (False, 10)):
+            backbone = NS(device=torch.device("cpu"), keep=keep)
+            model = NS(backbone=backbone, audio_decoder=NS(), config=NS(audio_decoder=NS(vocab_size=4096)))
+
+            def generate(model, prompt, **kw):
+                self.assertEqual(kw["prefill_chunk_size"], size)
+                backbone.decode_start = time.perf_counter()
+                return torch.ones((2, 11), dtype=torch.long), "eos"
+
+            with patch.object(d, "generate_drama3", generate):
+                self.assertEqual(d._attempt(model, prompt, 5, NS(sample_rate=44100, frame_length=2048))[1], "eos")
 
 
 @unittest.skipUnless(os.environ.get("BASALT_DRAMA3_PACK"), "needs a pack and a free GPU")

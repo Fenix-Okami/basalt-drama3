@@ -29,7 +29,8 @@ void gpu(cudaError_t e) {
     if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
 }
 
-// Inputs and outputs are ordered only by the caller's stream. The five cached steps have no host wait.
+// Inputs and outputs are ordered only by the caller's stream. The cached steps have no host wait. The second pass
+// starts from the prompt's kept state, after rows that overwrote the cells behind it.
 void cuda_rows(Drama3Session* h, const std::vector<float>& rows, const std::vector<float>& hidden,
                const std::array<float, 4097>& logits, bool use_default) {
     struct Buffers {
@@ -52,13 +53,26 @@ void cuda_rows(Drama3Session* h, const std::vector<float>& rows, const std::vect
     const int prefix = use_default ? n : n - 5;
     check(drama3_prefill_embeddings_cuda(h, b.p, prefix, out, scores, stream));
     for (int i = prefix; i < n; ++i)
-        check(drama3_step_cuda(h, b.p + i * width, out + i * width, scores, stream));
+        check(drama3_step_cuda(h, b.p + i * width, 1, out + i * width, scores, stream));
     std::vector<float> cached(hidden.size());
     std::array<float, 4097> actual{};
-    gpu(cudaMemcpyAsync(cached.data(), out, bytes, cudaMemcpyDeviceToHost, stream));
-    gpu(cudaMemcpyAsync(actual.data(), scores, sizeof actual, cudaMemcpyDeviceToHost, stream));
-    gpu(cudaStreamSynchronize(stream));
-    if (hidden != cached || logits != actual) throw std::runtime_error("CUDA feedback differs from the token prompt");
+    const auto compare = [&](const char* what) {
+        gpu(cudaMemcpyAsync(cached.data(), out, bytes, cudaMemcpyDeviceToHost, stream));
+        gpu(cudaMemcpyAsync(actual.data(), scores, sizeof actual, cudaMemcpyDeviceToHost, stream));
+        gpu(cudaStreamSynchronize(stream));
+        if (hidden != cached || logits != actual) throw std::runtime_error(what);
+    };
+    compare("CUDA feedback differs from the token prompt");
+    if (use_default) return;
+    check(drama3_prefill_embeddings_cuda(h, b.p, prefix, out, scores, stream));
+    check(drama3_keep(h));
+    for (int pass = 0; pass < 2; ++pass) {
+        check(drama3_step_cuda(h, b.p, n - prefix, out + prefix * width, scores, stream));   // other rows
+        check(drama3_rewind(h));
+        check(drama3_step_cuda(h, b.p + prefix * width, n - prefix, out + prefix * width, scores, stream));
+        compare("rows after a rewind differ from the token prompt");
+        check(drama3_rewind(h));
+    }
 }
 
 std::vector<float> embeddings(const char* path) {
@@ -94,6 +108,7 @@ int main(int argc, char** argv) try {
     std::array<float, 4097> logits{}, scores{};
     if (!drama3_step(h.get(), rows.data(), cached.data(), scores.data()))
         throw std::runtime_error("accepted a step before prefill");
+    if (!drama3_keep(h.get()) || !drama3_rewind(h.get())) throw std::runtime_error("kept a state before prefill");
     const int32_t invalid = -1;
     if (!drama3_prefill(h.get(), &invalid, 1, cached.data(), scores.data()))
         throw std::runtime_error("accepted an invalid token");

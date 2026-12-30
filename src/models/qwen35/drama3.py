@@ -14,7 +14,9 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
+import soundfile
 import torch
+import torchaudio
 from fish_speech.models.text2semantic.fish_omni.chunking import (
     DRAMA3_CHUNK_MAX_NEW_TOKENS, PROTECTED_SPAN, SENTENCE_ENDS, Drama3History, split_drama3_text,
 )
@@ -47,7 +49,8 @@ def _library():
     lib.drama3_error.argtypes = ()
     lib.drama3_error.restype = ct.c_char_p
     lib.drama3_prefill_embeddings_cuda.argtypes = (ptr, ptr, ct.c_int, ptr, ptr, ptr)
-    lib.drama3_step_cuda.argtypes = (ptr, ptr, ptr, ptr, ptr)
+    lib.drama3_step_cuda.argtypes = (ptr, ptr, ct.c_int, ptr, ptr, ptr)
+    lib.drama3_keep.argtypes = lib.drama3_rewind.argtypes = (ptr,)
     return lib
 
 
@@ -67,6 +70,8 @@ class Backbone(torch.nn.Module):
         self.pack, self.cfg, self.device = pack, cfg, device
         self.handle = None
         self.pos = 0
+        self.keep = False    # keep the first prompt chunk's state for prompts that start with the same rows
+        self.kept = None
         self.decode_start = None
         self.dtype = torch.bfloat16
         path, start, size = pack.at("gguf")
@@ -97,19 +102,30 @@ class Backbone(torch.nn.Module):
     def forward(self, *, inputs_embeds, input_pos):
         n = len(input_pos)
         if (not self.handle or inputs_embeds.shape != (1, n, 2048) or inputs_embeds.device != self.device
-                or int(input_pos[0]) != self.pos or (self.pos and n != 1)):
-            raise ValueError("expected one prompt followed by single frame embeddings")
+                or int(input_pos[0]) != self.pos):
+            raise ValueError("expected the sequence's next embeddings")
         rows = inputs_embeds.contiguous().float()
+        if not self.pos and self.kept and torch.equal(self.kept[0], rows):
+            self._check(self.lib.drama3_rewind(self.handle))
+            self.pos = n
+            return self.kept[1]
         hidden = torch.empty_like(rows)
         args = (hidden.data_ptr(), self.scores.data_ptr(), torch.cuda.current_stream(self.device).cuda_stream)
         if self.pos:
-            status = self.lib.drama3_step_cuda(self.handle, rows.data_ptr(), *args)
+            self._check(self.lib.drama3_step_cuda(self.handle, rows.data_ptr(), n, *args))
         else:
-            status = self.lib.drama3_prefill_embeddings_cuda(self.handle, rows.data_ptr(), n, *args)
+            self.kept = None
+            self._check(self.lib.drama3_prefill_embeddings_cuda(self.handle, rows.data_ptr(), n, *args))
+        hidden = hidden.to(self.dtype)
+        if self.keep and not self.pos:
+            self._check(self.lib.drama3_keep(self.handle))
+            self.kept = rows, hidden
+        self.pos += n
+        return hidden
+
+    def _check(self, status):
         if status:
             raise RuntimeError(self.lib.drama3_error().decode())
-        self.pos += n
-        return hidden.to(self.dtype)
 
     def compute_logits(self, hidden):
         if self.decode_start is None:
@@ -184,10 +200,11 @@ class CodebookDecoder(FishOmniAudioDecoder):
         return frame.clone()
 
 
-def _prompt(chunk, tokenizer, cfg, history):
+def _prompt(chunk, tokenizer, cfg, history, voices=()):
+    texts, codes = zip(*voices) if voices else ((), ())
     for turns in history.candidates():
         try:
-            return build_drama3_prompt(chunk, tokenizer, cfg, history=turns)
+            return build_drama3_prompt(chunk, tokenizer, cfg, texts, codes, turns)
         except Drama3PromptTooLongError:
             if not turns:
                 raise
@@ -262,13 +279,15 @@ class _PauseCheck:
 
 def _attempt(model, prompt, limit, codec):
     backbone = model.backbone
+    # With voices, read everything before the first user turn as one chunk. Only that chunk is kept.
+    size = int((prompt[:, 0] == prompt[0, 0]).nonzero()[1]) if backbone.keep else len(prompt)
     backbone.pos = 0
     backbone.decode_start = None
     started = time.perf_counter()
     watch = _PauseCheck(codec)
     model.audio_decoder.pause_check = watch
     try:
-        frames, reason = generate_drama3(model, prompt, max_new_tokens=limit, prefill_chunk_size=len(prompt),
+        frames, reason = generate_drama3(model, prompt, max_new_tokens=limit, prefill_chunk_size=size,
                                          temperature=1.0, top_p=1.0, top_k=0)
     except _Stalled:
         return None, f"silence after {watch.count} frames"
@@ -288,14 +307,14 @@ def _attempt(model, prompt, limit, codec):
     return codes, reason
 
 
-def _utterance(model, codec, chunks, first, limit, seed, request=1):
+def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=()):
     history = Drama3History()
     torch.manual_seed(seed)
     outputs = []
 
     def generate(text, prompt=None):
         if prompt is None:
-            prompt = _prompt(text, model.tokenizer, model.config, history)
+            prompt = _prompt(text, model.tokenizer, model.config, history, voices)
         codes, reason = _attempt(model, prompt, limit, codec)
         if codes is None:
             return reason
@@ -339,13 +358,13 @@ def _settings(pack):
     return cfg, tokenizer
 
 
-def _job(text, cfg, tokenizer):
+def _job(text, cfg, tokenizer, voices=()):
     validate_drama3_text(text, "text")
     # Give each new speaker a turn so an early EOS cannot skip another speaker's line.
     chunks = split_drama3_text(text, max_speakers=1)
     if not chunks:
         raise ValueError("no text after speaker tags")
-    return chunks, _prompt(chunks[0], tokenizer, cfg, Drama3History())
+    return chunks, _prompt(chunks[0], tokenizer, cfg, Drama3History(), voices)
 
 
 def _tower(pack, cfg, device):
@@ -359,8 +378,9 @@ def _tower(pack, cfg, device):
     return tower.eval()
 
 
-def _open_model(pack, cfg, tokenizer, capacity, device):
+def _open_model(pack, cfg, tokenizer, capacity, device, keep=False):
     backbone = Backbone(pack, cfg, device)
+    backbone.keep = keep
     model = FishOmniModel(cfg, backbone, _tower(pack, cfg, device), tokenizer).eval()
     torch.cuda.empty_cache()
     try:
@@ -371,22 +391,32 @@ def _open_model(pack, cfg, tokenizer, capacity, device):
     return model
 
 
-def _render_batch(pack, texts, limit, seed, device):
+def _render_batch(pack, texts, limit, seed, device, voices=()):
     cfg, tokenizer = _settings(pack)
-    jobs = [_job(text, cfg, tokenizer) for text in texts]
+    codec, voices = _codec(pack, device, limit, voices)
+    jobs = [_job(text, cfg, tokenizer, voices) for text in texts]
     # A split retry can turn a single chunk into two history-bearing prompts.
     room = max(DRAMA3_MAX_PROMPT_ROWS if len(chunks) > 1 or len(_retry_parts(chunks[0])) > 1 else len(first)
                for chunks, first in jobs)
-    codec = _codec(pack, device, limit)
-    model = _open_model(pack, cfg, tokenizer, room + limit, device)
+    model = _open_model(pack, cfg, tokenizer, room + limit, device, bool(voices))
     try:
-        return [_utterance(model, codec, chunks, first, limit, seed, i)
+        return [_utterance(model, codec, chunks, first, limit, seed, i, voices)
                 for i, (chunks, first) in enumerate(jobs, 1)], codec.sample_rate, codec.frame_length
     finally:
         model.backbone.close()
 
 
-def _codec(pack, device, limit):
+def _sample(path, sample_rate):
+    """Read a voice sample as mono at the codec's rate."""
+    audio, rate = soundfile.read(path, dtype="float32", always_2d=True)
+    audio = torchaudio.functional.resample(torch.from_numpy(audio.mean(1)), rate, sample_rate)
+    if not audio.numel() or audio.abs().max() < 1e-2:
+        raise ValueError(f"no speech in {path}")
+    return audio
+
+
+def _codec(pack, device, limit, voices=()):
+    """Return the waveform decoder and each (audio path, transcript) voice as (transcript, codes)."""
     from fish_speech.models.dac import modded_dac
     from hydra.utils import instantiate
     from omegaconf import OmegaConf
@@ -403,8 +433,8 @@ def _codec(pack, device, limit):
     result = codec.load_state_dict(weights, strict=False, assign=True)
     if result.missing_keys or any(not k.endswith((".freqs_cis", ".causal_mask")) for k in result.unexpected_keys):
         raise ValueError(f"codec weights do not match the installed Fish Speech version: {result}")
-    # from_indices uses only the quantizer's decode side and the waveform decoder.
-    del codec.encoder, codec.quantizer.pre_module
+    samples = [_sample(path, codec.sample_rate) for path, _ in voices]
+    limit = max([limit, *(-(-len(x) // codec.frame_length) for x in samples)])
     for module in codec.modules():
         if isinstance(module, modded_dac.WindowLimitedTransformer):
             # These layers supply their own window masks. Only the rotary tables are needed.
@@ -412,7 +442,13 @@ def _codec(pack, device, limit):
             if module.freqs_cis is not None:
                 module.freqs_cis = modded_dac.precompute_freqs_cis(
                     limit * 4, module.config.head_dim, module.config.rope_base)
-    return codec.to(device)
+    codes = []
+    if samples:
+        codec.to(device)
+        codes = [codec.encode(x[None].to(device))[0][0].cpu() for x in samples]
+    # from_indices uses only the quantizer's decode side and the waveform decoder.
+    del codec.encoder, codec.quantizer.pre_module
+    return codec.to(device), [(text, c) for (_, text), c in zip(voices, codes)]
 
 
 def _write_batch(jobs, outputs, sample_rate, frame_length):
@@ -435,11 +471,12 @@ def _write_batch(jobs, outputs, sample_rate, frame_length):
 class SpeechSession:
     """A single in-process speaker. The context owns the model and codec until exit."""
 
-    def __init__(self, path, *, max_frames=DRAMA3_CHUNK_MAX_NEW_TOKENS):
+    def __init__(self, path, *, max_frames=DRAMA3_CHUNK_MAX_NEW_TOKENS, voices=()):
         if not 1 <= max_frames <= 2048:
             raise ValueError("expected 1 to 2048 frames per attempt")
         self.pack = ModelFile(str(Path(path).resolve()))
         self.limit = max_frames
+        self.samples = tuple(voices)   # (audio path, transcript) pairs
         self.model = self.codec = None
 
     @torch.inference_mode()
@@ -449,8 +486,10 @@ class SpeechSession:
         self.device = torch.device("cuda", torch.cuda.current_device())
         cfg, tokenizer = _settings(self.pack)
         # Reserve the resident waveform decoder before Basalt budgets the expert layers.
-        codec = _codec(self.pack, self.device, self.limit)
-        self.model = _open_model(self.pack, cfg, tokenizer, DRAMA3_MAX_PROMPT_ROWS + self.limit, self.device)
+        codec, self.voices = _codec(self.pack, self.device, self.limit, self.samples)
+        _prompt("a", tokenizer, cfg, Drama3History(), self.voices)   # reject unusable voices before the backbone loads
+        self.model = _open_model(self.pack, cfg, tokenizer, DRAMA3_MAX_PROMPT_ROWS + self.limit, self.device,
+                                 bool(self.voices))
         self.codec = codec
         return self
 
@@ -461,8 +500,8 @@ class SpeechSession:
         out = Path(out)
         if out.exists():
             raise FileExistsError(out)
-        chunks, first = _job(text, self.model.config, self.model.tokenizer)
-        parts = _utterance(self.model, self.codec, chunks, first, self.limit, seed)
+        chunks, first = _job(text, self.model.config, self.model.tokenizer, self.voices)
+        parts = _utterance(self.model, self.codec, chunks, first, self.limit, seed, voices=self.voices)
         _write_batch([parts], [out], self.codec.sample_rate, self.codec.frame_length)
 
     def __exit__(self, *exc):
@@ -472,7 +511,7 @@ class SpeechSession:
 
 
 @torch.inference_mode()
-def synthesize(path, texts, outputs, limit, seed):
+def synthesize(path, texts, outputs, limit, seed, voices=()):
     if len(outputs) != len(texts) or len({p.resolve() for p in outputs}) != len(texts):
         raise ValueError("provide a different --out for every --text")
     for out in outputs:
@@ -480,7 +519,7 @@ def synthesize(path, texts, outputs, limit, seed):
             raise FileExistsError(out)
     pack = ModelFile(str(path.resolve()))
     device = torch.device("cuda", torch.cuda.current_device())
-    jobs, sample_rate, frame_length = _render_batch(pack, texts, limit, seed, device)
+    jobs, sample_rate, frame_length = _render_batch(pack, texts, limit, seed, device, voices)
     torch.cuda.empty_cache()
     _write_batch(jobs, outputs, sample_rate, frame_length)
 
@@ -490,13 +529,17 @@ def main():
     ap.add_argument("--model", type=Path, required=True)
     ap.add_argument("--text", required=True, action="append", help="repeat with --out to reuse the model")
     ap.add_argument("--out", type=Path, required=True, action="append", help="new WAV file for each text in order")
+    ap.add_argument("--voice", type=Path, default=[], action="append", help="audio sample of a voice to speak with")
+    ap.add_argument("--voice-text", default=[], action="append", help="the words spoken in each --voice, in order")
     ap.add_argument("--max-frames", type=int, default=DRAMA3_CHUNK_MAX_NEW_TOKENS,
                     help="generation limit per attempt, 1 to 2048 (default: %(default)s)")
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args()
     if not all(t.strip() for t in a.text) or not 1 <= a.max_frames <= 2048:
         ap.error("provide text and a frame limit between 1 and 2048")
-    synthesize(a.model, a.text, a.out, a.max_frames, a.seed)
+    if len(a.voice) != len(a.voice_text):
+        ap.error("provide a --voice-text for every --voice")
+    synthesize(a.model, a.text, a.out, a.max_frames, a.seed, list(zip(a.voice, a.voice_text)))
 
 
 if __name__ == "__main__":

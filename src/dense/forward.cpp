@@ -174,6 +174,27 @@ model::Result Session::expert_copies(uint64_t& n) {
     return {};
 }
 
+model::Result Session::keep_features(int64_t pos, std::vector<uint8_t>& state) {
+    if (auto r = settle(pos); !r.ok()) return r;
+    state.resize((size_t) m_.n_gdn * st_.gdn_floats * sizeof(float));
+    if (cudaMemcpyAsync(state.data(), st_.gdn, state.size(), cudaMemcpyDeviceToHost, st_.stream) != cudaSuccess ||
+        cudaStreamSynchronize(st_.stream) != cudaSuccess)
+        return fail("could not keep the recurrent state");
+    return {};
+}
+
+model::Result Session::rewind_features(const std::vector<uint8_t>& state) {
+    if (state.size() != (size_t) m_.n_gdn * st_.gdn_floats * sizeof(float)) return fail("not a kept recurrent state");
+    if (!join_commit()) return fail("could not finish the last feature row");
+    pend_T_ = 0;   // the last row is not kept
+    committed_ = -1;
+    st_.alt_ready = st_.state_written = false;
+    if (cudaMemcpyAsync(st_.gdn, state.data(), state.size(), cudaMemcpyHostToDevice, st_.stream) != cudaSuccess ||
+        cudaStreamSynchronize(st_.stream) != cudaSuccess)
+        return fail("could not restore the recurrent state");
+    return {};
+}
+
 model::Result Session::features(const FeatureRows& rows) {
     if ((rows.tokens == nullptr) == (rows.embeddings == nullptr) || !rows.hidden || (rows.device && rows.tokens) ||
         rows.count < 1 || rows.pos < 0 || rows.pos > m_.o.max_context - rows.count)

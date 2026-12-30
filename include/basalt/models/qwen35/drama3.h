@@ -29,7 +29,12 @@ int drama3_step(Drama3Session* session, const float* embedding, float* hidden, f
 // on that stream. No host readback or finite-value checks are performed on device buffers.
 int drama3_prefill_embeddings_cuda(Drama3Session* session, const float* rows, int n, float* hidden,
                                    float* scores, void* stream);
-int drama3_step_cuda(Drama3Session* session, const float* embedding, float* hidden, float* scores, void* stream);
+// Continue the sequence with n more rows. Hidden is [n, 2048].
+int drama3_step_cuda(Drama3Session* session, const float* rows, int n, float* hidden, float* scores, void* stream);
+
+// Keep the state after the rows read so far, for any number of rewinds to it. The next prefill drops it.
+int drama3_keep(Drama3Session* session);
+int drama3_rewind(Drama3Session* session);
 
 #ifdef __cplusplus
 }
