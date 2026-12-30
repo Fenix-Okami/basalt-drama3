@@ -11,7 +11,12 @@ It has been built and run on one machine only: Windows 11, an RTX 5070 Ti (16 GB
 
 ## Set up
 
-**The pack.** One file of 23.84 GiB, not published. [Convert it](../model-file/drama-3.md#convert) from Fish's release.
+**The pack.** One file of 23.84 GiB from [Hugging Face](https://huggingface.co/Fenix-Okami/Drama-3-Basalt), or
+[convert it](../model-file/drama-3.md#convert) from Fish's release:
+
+```powershell
+hf download Fenix-Okami/Drama-3-Basalt Drama-3-NVFP4.basalt --local-dir models
+```
 
 **The library.** Start with the [build prerequisites](../building.md). In a Visual Studio developer PowerShell with CUDA 13.5 and CMake:
 
