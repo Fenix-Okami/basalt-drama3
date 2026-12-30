@@ -31,7 +31,7 @@ The waveform codec stays loaded during generation so that the command can detect
 
 Within one text, Fish speaker tags `<|speaker:0|>` through `<|speaker:15|>` identify turns.
 Speaker changes start new chunks. Fish carries recent audio and text into the next prompt.
-These tags do not specify a reference voice. The CLI and `SpeechSession` use Fish's reference
+Pair a tag with a voice sample as described below. The CLI and `SpeechSession` use Fish's reference
 sampler with temperature 1, top-p 1, no top-k cap and a main-token epsilon cutoff of 0.001.
 Repeated main-token draws use the most likely replacement. The sampler restricts residual
 codes to the codec's vocabulary.
@@ -60,6 +60,23 @@ to get the fraction of real time. Decode timing includes in-flight silence check
 Prompt processing, final waveform synthesis, retries and startup take additional time.
 Use `Measure-Command` around the whole command for wall time.
 
+## Speak with a sample's voice
+
+Pass a recording and the exact words spoken in it. Use a clean sample of one speaker, about 10 to
+30 seconds long, in WAV, FLAC or MP3 format. Use only voices you have permission to use.
+
+```powershell
+& $py -m src.models.qwen35.drama3 --model $pack `
+  --voice .\narrator.wav --voice-text 'The words spoken in the sample.' `
+  --text 'Good morning.' --out .\morning.wav
+```
+
+For a dialogue, repeat `--voice` and `--voice-text` in order and start each transcript with its
+speaker tag, such as `<|speaker:1|>`. A transcript without a tag belongs to speaker 0, as does
+untagged text. The codec's encoder reads the samples and leaves the GPU before the backbone loads.
+Samples count toward the prompt's 8192 rows, at 21.53 rows per second of audio plus the transcript.
+The backbone reads them once. Later prompts restore the state behind them.
+
 ## Keep the model loaded between requests
 
 For text arriving one line at a time in a Python application, open a `SpeechSession` in the
@@ -76,7 +93,8 @@ with SpeechSession("../Speech/models/Drama-3-NVFP4-Oct29.basalt") as speaker:
 The first call warms the CUDA graphs. The session reserves room for the waveform codec
 and a full dialogue prompt, so fewer experts may fit on the GPU. Each call resets
 the history and seed. Pass both speaker tags in one call to carry dialogue history.
-Exiting the context releases the model and codec.
+For voices, pass `SpeechSession(path, voices=[("narrator.wav", "The words spoken in the sample.")])`.
+They stay fixed until the context exits, which releases the model and codec.
 
 ## Windows build and runtime
 

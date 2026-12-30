@@ -1,4 +1,5 @@
 # Generate two independent clips with one set of weights and check the PCM headers and frame counts.
+# Then speak twice in the first clip's voice. The second take starts from the kept voice and must match.
 if("$ENV{BASALT_DRAMA3_PACK}" STREQUAL "" OR "$ENV{BASALT_DRAMA3_PYTHON}" STREQUAL "")
   message("SKIP Drama 3 speech test needs BASALT_DRAMA3_PACK and BASALT_DRAMA3_PYTHON")
   return()
@@ -29,10 +30,24 @@ foreach(index 1 2)
   math(EXPR expected "44 + 4096 * ${CMAKE_MATCH_1}")
   file(READ "${wav}" header LIMIT 44 HEX)
   file(SIZE "${wav}" bytes)
-  file(REMOVE "${wav}")
   if(NOT header MATCHES "^52494646........57415645666d7420100000000100010044ac0000885801000200100064617461"
       OR NOT bytes EQUAL expected OR bytes LESS 44100)
     message(FATAL_ERROR "Expected mono PCM16 at 44100 Hz with 2048 samples per frame")
   endif()
 endforeach()
+message("${reply}")
+
+execute_process(COMMAND "$ENV{BASALT_DRAMA3_PYTHON}" -B -m src.models.qwen35.drama3
+                --model "$ENV{BASALT_DRAMA3_PACK}" --seed 42 --voice "${base}-1.wav" --voice-text "${sentence}"
+                --text "Good night." --out "${base}-3.wav" --text "Good night." --out "${base}-4.wav"
+                WORKING_DIRECTORY "${ROOT}" OUTPUT_VARIABLE reply ERROR_VARIABLE log RESULT_VARIABLE status)
+if(NOT status STREQUAL "0")
+  message(FATAL_ERROR "Drama 3 speech with a voice failed with status ${status}\n${reply}\n${log}")
+endif()
+file(SHA256 "${base}-3.wav" fresh)
+file(SHA256 "${base}-4.wav" kept)
+if(NOT fresh STREQUAL kept)
+  message(FATAL_ERROR "A take from the kept voice differs from the first one\n${reply}")
+endif()
+file(REMOVE "${base}-1.wav" "${base}-2.wav" "${base}-3.wav" "${base}-4.wav")
 message("${reply}")

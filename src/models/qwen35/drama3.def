@@ -7,3 +7,5 @@ EXPORTS
     drama3_step
     drama3_prefill_embeddings_cuda
     drama3_step_cuda
+    drama3_keep
+    drama3_rewind
