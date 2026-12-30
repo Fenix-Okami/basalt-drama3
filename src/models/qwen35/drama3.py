@@ -335,9 +335,9 @@ class _Stalled(Exception):
 
 
 class _PauseCheck:
-    """Observe completed frames outside the captured decoder. The first input is a prompt row.
+    """Decode a take while it is generated, outside the captured decoder. The first input is a prompt row.
 
-    `stream` receives the audio of every eight frames as PCM16 bytes. The caller sends the rest of an accepted take.
+    `stream` receives each piece of the audio as PCM16 bytes. The caller sends the rest of an accepted take.
     """
 
     def __init__(self, codec, stream=None):
@@ -345,6 +345,7 @@ class _PauseCheck:
         self.stream = stream
         self.stride = round(codec.sample_rate / codec.frame_length)
         self.rows = []
+        self.parts = []
         self.count = -1
         self.sent = 0
 
@@ -353,13 +354,16 @@ class _PauseCheck:
         if self.count == 0:
             return
         self.rows.append(previous[0, 1:])
-        if self.stream and self.count % 8 == 0:
-            self.stream(_pcm16(_piece(self.codec, torch.stack(self.rows, dim=-1), self.sent)))
-            self.sent = self.count
-        if self.count >= 5 * self.stride and self.count % self.stride == 0:
-            codes = torch.stack(self.rows[-6 * self.stride:], dim=-1).unsqueeze(0)
-            pcm = self.codec.from_indices(codes)[0, 0].float().cpu()
-            if _long_pause(pcm, self.codec.sample_rate):
+        # The first pieces are short, so that a stream starts early.
+        if self.count not in (8, 16) and self.count % self.stride:
+            return
+        self.parts.append(_piece(self.codec, torch.stack(self.rows, dim=-1), self.sent))
+        self.sent = self.count
+        if self.stream:
+            self.stream(_pcm16(self.parts[-1]))
+        if self.count >= 5 * self.stride:
+            recent = torch.cat(self.parts)[-6 * self.stride * self.codec.frame_length:]
+            if _long_pause(recent, self.codec.sample_rate):
                 raise _Stalled
 
 
@@ -405,7 +409,9 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), s
         if codes is None:
             return reason
         # Check the final partial interval as well. Keep only accepted PCM and history.
-        part = codec.from_indices(codes.unsqueeze(0).to(model.backbone.device))[0, 0].float().cpu()
+        if watch.sent < codes.size(-1):
+            watch.parts.append(_piece(codec, codes.to(model.backbone.device), watch.sent))
+        part = torch.cat(watch.parts)
         if part.numel() != codes.size(-1) * codec.frame_length or not part.isfinite().all():
             raise ValueError("invalid waveform")
         if part.abs().max() < 1e-4 or _long_pause(part, codec.sample_rate):
@@ -538,7 +544,7 @@ def _codec(pack, device, limit, voices=()):
     if samples:
         codec.to(device)
         codes = [codec.encode(x[None].to(device))[0][0].cpu() for x in samples]
-    # from_indices uses only the quantizer's decode side and the waveform decoder.
+    # _piece uses only the quantizer's decode side and the waveform decoder.
     del codec.encoder, codec.quantizer.pre_module
     return codec.to(device), [(text, c) for (_, text), c in zip(voices, codes)]
 
