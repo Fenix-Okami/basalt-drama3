@@ -45,7 +45,7 @@ The single desktop used for all published Drama 3 measurements. Hardware illustr
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/drama-3-speed-dark.svg"><img src="docs/img/drama-3-speed-light.svg" alt="Bar chart of the seconds of speech made each second: 3.5 with 1 text at once, 4.7 with 2, 5.6 with 4 and 5.9 with 8" width="720"></picture></p>
 
 - **Several texts at once:** add `--batch 2`, `4` or `8` to the command. Each text then takes longer by itself. With 4 it is still made
-  faster than you listen, with 8 it is not.
+  in less time than it plays, with 8 in more.
 - **One short text:** about 4 seconds of speech are ready in 1.4 seconds. Played while it is made, it starts after 0.3 seconds.
 - **Words:** 195 of 200 short takes were transcribed back to their text, the other five by a second speech recognizer.
 - **Not measured:** sound quality against Fish's own runtime, Linux, other GPUs.

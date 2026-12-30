@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 328" width="720" height="328" role="img" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
-<title>Seconds of speech made each second: 3.5 with 1 text at once, 4.7 with 2, 5.6 with 4 and 5.9 with 8. Listening speed is 1.</title>
+<title>Seconds of speech made each second: 3.5 with 1 text at once, 4.7 with 2, 5.6 with 4 and 5.9 with 8. At 1, speech takes as long to make as to play.</title>
 <text x="16" y="32" font-size="20" font-weight="600" fill="#efefef">Seconds of speech made each second</text>
 <text x="16" y="55" font-size="14" fill="#9c9c9c">Longer is faster. Speaking several texts at once gets more done.</text>
 <text x="136" y="134" font-size="15" text-anchor="end" fill="#efefef">1 text at once</text>
@@ -16,6 +16,6 @@
 <text x="654.6" y="267" font-size="17" font-weight="600" fill="#efefef">5.9</text>
 <path d="M150 108V288" stroke="#555555"/>
 <path d="M234 104V288" stroke="#efefef" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="234" y="96" font-size="13" text-anchor="middle" fill="#9c9c9c">1 = as fast as you listen</text>
+<text x="226" y="96" font-size="13" fill="#9c9c9c">1 = takes as long to make as to play</text>
 <text x="16" y="314" font-size="13" fill="#9c9c9c">RTX 5070 Ti, 16 texts of 8 to 13 seconds, one run each, model already loaded</text>
 </svg>
