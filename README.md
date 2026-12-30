@@ -5,9 +5,15 @@
 
 <p align="center"><b>basalt-drama3</b>, an unofficial fork. Built with Fish Audio. Not made or endorsed by Basalt or Fish Audio.</p>
 
-A fork of [Basalt](https://github.com/jesdga95/basalt) by jesdga95 with one addition: offline text to speech with Fish
-Audio Drama 3 on one NVIDIA Blackwell GPU. One NVFP4 `.basalt` file holds the whole model. The most used experts stay in VRAM and the
-others in system RAM, so that a 16 GB card is enough.
+<p align="center"><b><a href="https://huggingface.co/Fenix-Okami/Drama-3-Basalt">Download the weights on Hugging Face</a></b> (one file, 25.6 GB)</p>
+
+**This fork adds text to speech to [Basalt](https://github.com/jesdga95/basalt).** It runs Fish Audio Drama 3, a 35B speech model, offline
+on one 16 GB NVIDIA Blackwell card.
+
+- **What it does:** turns text into speech, with up to 16 speakers in one text, voices copied from a recording, and playback while it speaks.
+- **How it fits in 16 GB:** its experts, most of the weights, are stored in 4-bit NVFP4. The most used stay in VRAM, the others in RAM.
+- **Why a fork:** audio models are [out of scope for Basalt for now](https://github.com/jesdga95/basalt/issues/1692).
+- **What you need:** Windows (Linux is untested), a Blackwell GPU, 16.9 GiB of free RAM for the experts, and to [build it yourself](docs/models/drama-3.md#set-up).
 
 ```powershell
 python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "The sun is shining." --out sun.wav
