@@ -19,6 +19,8 @@ on one 16 GB NVIDIA Blackwell card.
 
 > **Fair warning from me, Fenix-Okami:** I only "kind of" know what I'm doing. This is one of my first ventures into inference engines, so
 > expect rough edges. If something looks wrong, it may well be, and I'd like to [hear about it](https://github.com/Fenix-Okami/basalt-drama3/issues).
+>
+> All the work on this fork was done using GPT Astra 6.3, Opus 5.6 and Gemini Neon.
 
 ```powershell
 python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "The sun is shining." --out sun.wav
