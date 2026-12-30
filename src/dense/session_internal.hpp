@@ -55,8 +55,7 @@ struct FeatureRows {
     const float* embeddings = nullptr;
     float* hidden = nullptr;
     struct Slice { int first = 0, count = 0; float* dest = nullptr; };
-    int head_first = 0;     ///< first vocabulary row in the scored FP8 suffix
-    Slice logits[2]{};
+    Slice logits[2]{};      ///< from the head's first row on the card (Options::head_first)
     bool device = false;    ///< all floats in device memory, ordered on the caller's CUDA stream
     void* stream = nullptr;
 };

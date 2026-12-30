@@ -211,9 +211,7 @@ model::Result Session::features(const FeatureRows& rows) {
     if (rows.tokens && !std::all_of(rows.tokens, rows.tokens + rows.count, [&](int32_t t) {
             return t >= 0 && t < g_.n_vocab;
         })) return fail("token outside the vocabulary");
-    if (rows.head_first < 0 || rows.head_first >= g_.n_vocab || rows.head_first % 128)
-        return fail("invalid feature head offset");
-    const int64_t width = g_.n_vocab - rows.head_first;
+    const int64_t width = m_.wd.head.rows;
     for (const auto& s : rows.logits)
         if (s.first < 0 || s.count < 0 || s.first > width - s.count || (s.count && !s.dest))
             return fail("invalid feature output range");
@@ -245,11 +243,7 @@ model::Result Session::features(const FeatureRows& rows) {
         pend_T_ = 1;
     }
     if (rows.logits[0].count || rows.logits[1].count) {
-        Linear head = m_.wd.head;
-        head.w = static_cast<const uint8_t*>(head.w) + rows.head_first * H;
-        head.row_scales += rows.head_first;
-        head.rows = width;
-        prod(m_, head, m_.ws.xq, st_.logits, 1, stream);
+        prod(m_, m_.wd.head, m_.ws.xq, st_.logits, 1, stream);
         if (!cuda_ok("dense feature head", err)) return fail(err);
         for (const auto& s : rows.logits) {
             if (!s.count) continue;

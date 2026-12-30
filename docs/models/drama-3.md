@@ -239,7 +239,8 @@ mapped RAM as they are needed or computed by the processor, with a batch using t
 The [converter](../../tools/convert/checkpoint_drama3.py) rounds every routed projection from FP8 to NVFP4. It keeps
 one FP32 scale per matrix and picks the UE4M3 scale with the least squared error for every 16 values. It writes
 them in Basalt's gate, up and down layout and adds 128 zero bytes per expert to reach the 1,769,616-byte
-stride. The backbone uses Q8_0 projections, BF16 token embeddings and an FP8 output head.
+stride. The backbone uses Q8_0 projections, BF16 token embeddings and an FP8 output head,
+of which the GPU holds the last 8192 rows, those of the end token and the audio codes.
 The [Qwen3.5 MoE engine](qwen36-35b-a3b.md) maps every expert in system RAM, 16.9 GiB in all. The VRAM
 left after the other weights is divided evenly between the layers, and each layer keeps copies
 of its most used experts there. When a row needs an expert that has no copy, the GPU copies it from

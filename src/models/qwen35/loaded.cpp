@@ -190,6 +190,7 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     // There, and with --kv-resident, every slot holds its whole context from start: --kv-pool full|N is met already
     o.kv_pool = req.gpus.mode != program::GpuMode::Split && o.kv_resident == 0;
     o.kv_floor = o.kv_pool ? req.kv_floor : 0;
+    o.head_first = req.head_first;
     if (!o.kv_pool && req.kv_floor != 0)
         basalt::log::info("basalt qwen35", "--kv-pool %s: with %s every slot's cells for the whole --max-context are allocated at start and "
                           "held, so the floor is held already", core::kv_floor_text(req.kv_floor).c_str(),
@@ -277,7 +278,7 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
         if (!plan_experts(path, g, want_mtp, keep ? 0 : placement.resident, keep ? placement.slots : 0, err)) return false;
     }
     w.out_norm = floats(gg, "output_norm.weight", H, err);
-    if (!w.out_norm || !linear(gg, "output", g.n_vocab, H, w.head, err)) return false;
+    if (!w.out_norm || !linear(gg, "output", g.n_vocab, H, w.head, err, o.head_first)) return false;
     const int AQ = g.n_head * g.head_dim, KV = g.n_kv * g.head_dim;
     // a layer split's later layers go to the card that holds them (their own weights there; the other cards' entries empty)
     dense::Weights peer_w;
@@ -753,6 +754,14 @@ size_t Loaded::reserve_block(const GgufFile& gg, const dense::Options& o, int lo
     uint64_t bytes = 0;
     for (const TensorInfo& t : gg.tensors())
         if (on_card(t.name, o, lo, hi)) bytes += weight_bytes(t);
+    if (lo == 0 && o.head_first > 0) {   // no row of the head before it
+        const TensorInfo* head = gg.find("output.weight");
+        if (!head || (int) head->type != kTypeF8 || head->shape.size() != 2 || o.head_first % 128 || (uint64_t) o.head_first >= head->shape[1]) {
+            err = "qwen35: a head cut to its last rows has to be F8";
+            return kNoBlock;
+        }
+        bytes -= (uint64_t) o.head_first * head->shape[0];
+    }
     int dev = 0;
     cudaGetDevice(&dev);
     Block b;
@@ -783,20 +792,22 @@ void* Loaded::take(uint64_t bytes, const std::string& name, std::string& err) {
     return d;
 }
 
-void* Loaded::upload(const GgufFile& gg, const TensorInfo& t, std::string& err) {
-    void* d = take(tensor_payload_bytes(t), t.name, err);
+// `t` without its first `skip` bytes
+void* Loaded::upload(const GgufFile& gg, const TensorInfo& t, std::string& err, uint64_t skip) {
+    const uint64_t bytes = tensor_payload_bytes(t) - skip;
+    void* d = take(bytes, t.name, err);
     if (!d) return nullptr;
-    queue(gg, t, d);
-    dev_bytes_ += tensor_payload_bytes(t);
+    queue(gg, t, d, skip);
+    dev_bytes_ += bytes;
     return d;
 }
 
-// `t`'s bytes to device memory `dst` on the current device, read in the start's one pass
-void Loaded::queue(const GgufFile& gg, const TensorInfo& t, void* dst) {
+// `t`'s bytes from `skip` on to device memory `dst` on the current device, read in the start's one pass
+void Loaded::queue(const GgufFile& gg, const TensorInfo& t, void* dst, uint64_t skip) {
     core::LoadItem it;
     it.file = queue_to_ == &plan_ ? plan_file_ : stage_file_;
-    it.off = gg.data_start() + t.offset;
-    it.bytes = tensor_payload_bytes(t);
+    it.off = gg.data_start() + t.offset + skip;
+    it.bytes = tensor_payload_bytes(t) - skip;
     it.dev = dst;
     cudaGetDevice(&it.device);
     queue_to_->add(it);
@@ -824,8 +835,9 @@ const uint16_t* Loaded::bf16_pair(const GgufFile& gg, const std::string& a, cons
 }
 
 // `<base>.weight` (Q8_0, NVFP4_PLANES or F8_E4M3, rows x cols) and, for the last two, its tensor scale `<base>.scale`
-// (F32 [1]; the F8 head's may be F32 [rows], a scale per row)
-bool Loaded::linear(const GgufFile& gg, const std::string& base, int64_t rows, int64_t cols, dense::Linear& l, std::string& err) {
+// (F32 [1]; the F8 head's may be F32 [rows], a scale per row). An F8 matrix may start at row `first`.
+bool Loaded::linear(const GgufFile& gg, const std::string& base, int64_t rows, int64_t cols, dense::Linear& l, std::string& err,
+                    int64_t first) {
     auto it = tensors_.find(base + ".weight");
     if (it == tensors_.end()) {
         err = "qwen35: the pack has no " + base + ".weight";
@@ -839,15 +851,17 @@ bool Loaded::linear(const GgufFile& gg, const std::string& base, int64_t rows, i
         return false;
     }
     l.type = type;
-    l.rows = rows;
+    l.rows = rows - first;
     l.cols = cols;
-    l.w = upload(gg, *t, err);
+    l.w = upload(gg, *t, err, (uint64_t) (first * cols));
     if (!l.w) return false;
     if (type == kTypeNvfp4Planes || type == kTypeF8) {
         auto sc = tensors_.find(base + ".scale");
         if (type == kTypeF8 && base == "output" && sc != tensors_.end() && (int64_t) sc->second.elements() == rows && rows > 1) {
             l.row_scales = floats(gg, base + ".scale", rows, err);
-            return l.row_scales != nullptr;
+            if (!l.row_scales) return false;
+            l.row_scales += first;
+            return true;
         }
         l.scale = floats(gg, base + ".scale", 1, err);
         if (!l.scale) return false;
