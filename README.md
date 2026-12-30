@@ -1,14 +1,19 @@
-# basalt-drama3
+<h1 align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="360"></picture><br>
++ Fish Audio Drama 3
+</h1>
+
+<p align="center"><b>basalt-drama3</b>, an unofficial fork. Built with Fish Audio. Not made or endorsed by Basalt or Fish Audio.</p>
 
 [Basalt](https://github.com/jesdga95/basalt) with one addition: offline text to speech with Fish Audio Drama 3 on one NVIDIA Blackwell
 GPU. One NVFP4 `.basalt` file holds the whole model. The most used experts stay in VRAM and the others in system RAM, so that a 16 GB
-card is enough. Built with Fish Audio.
+card is enough.
 
 ```powershell
 python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "The sun is shining." --out sun.wav
 ```
 
-Tested on Windows 11 with one RTX 5070 Ti (16 GB) at 300 W and a Ryzen 9 5900XT, and nowhere else:
+## Results on the one machine it was tested on
 
 | | |
 | --- | --- |
@@ -20,12 +25,30 @@ Tested on Windows 11 with one RTX 5070 Ti (16 GB) at 300 W and a Ryzen 9 5900XT,
 
 How these were measured: [speed](docs/models/drama-3.md#speed), [speech checks](docs/precision/drama-3.md#speech-checks).
 
+All of it comes from this one home PC:
+
+| Part | |
+| --- | --- |
+| GPU | One GeForce RTX 5070 Ti, 16 GB, at its stock 300 W limit, driver 621.47 |
+| GPU link | PCIe 4.0 x16. The card can do 5.0, the B550 board cannot |
+| Processor | AMD Ryzen 9 5900XT, 16 cores |
+| RAM | 64 GB, two sticks of DDR4-3600 in two channels |
+| Model file on | NVMe SSD (Samsung 970 EVO Plus) |
+| Software | Windows 11 Pro, CUDA 13.5, Visual Studio 2026, Python 3.12 |
+
+Expect other numbers elsewhere. Experts that are not in VRAM come from RAM, over PCIe or through the processor, so the speed depends on
+the card's memory, the PCIe link, the RAM and the processor, not on the GPU alone.
+
+## Documentation
+
 | Page | |
 | --- | --- |
 | [Guide](docs/models/drama-3.md) | Set up, speak, dialogue, voices, streaming, Python, memory, speed, limits |
 | [Pack](docs/model-file/drama-3.md) | Convert Fish's release, what the file holds, how to check it |
 | [Precision](docs/precision/drama-3.md) | What is rounded, what was measured, what was not |
 | [What this fork changes](docs/fork.md) | Every difference from Basalt, what was tested, origins |
+
+## Before you use it
 
 - **You build and convert it yourself.** There is no download of the program or of the model file yet. Basalt's release archives and
   container images do not include Drama 3.
