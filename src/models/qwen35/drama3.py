@@ -71,7 +71,7 @@ def _checked(pack, name):
 class Backbone(torch.nn.Module):
     """Fish's one-sequence backbone interface. Keep the embedding on the host and the decoder on CUDA."""
 
-    def __init__(self, pack, cfg, device, cpu_experts=False):
+    def __init__(self, pack, cfg, device, cpu_experts=True):
         super().__init__()
         self.lib = _library()
         self.cpu_experts = cpu_experts
@@ -483,7 +483,7 @@ def _tower(pack, cfg, device):
     return tower.eval()
 
 
-def _open_model(pack, cfg, tokenizer, capacity, device, keep=False, cpu_experts=False):
+def _open_model(pack, cfg, tokenizer, capacity, device, keep=False, cpu_experts=True):
     backbone = Backbone(pack, cfg, device, cpu_experts)
     backbone.keep = keep
     model = FishOmniModel(cfg, backbone, _tower(pack, cfg, device), tokenizer).eval()
@@ -501,7 +501,7 @@ def _close(model):
     model.backbone.close()
 
 
-def _render_batch(pack, texts, limit, seed, device, voices=(), stream=None, cpu_experts=False):
+def _render_batch(pack, texts, limit, seed, device, voices=(), stream=None, cpu_experts=True):
     cfg, tokenizer = _settings(pack)
     codec, voices = _codec(pack, device, limit, voices)
     jobs = [_job(text, cfg, tokenizer, voices) for text in texts]
@@ -593,7 +593,7 @@ def _player():
 class SpeechSession:
     """A single in-process speaker. The context owns the model and codec until exit."""
 
-    def __init__(self, path, *, max_frames=DRAMA3_CHUNK_MAX_NEW_TOKENS, voices=(), cpu_experts=False):
+    def __init__(self, path, *, max_frames=DRAMA3_CHUNK_MAX_NEW_TOKENS, voices=(), cpu_experts=True):
         if not 1 <= max_frames <= 2048:
             raise ValueError("expected 1 to 2048 frames per attempt")
         self.pack = ModelFile(str(Path(path).resolve()))
@@ -636,7 +636,7 @@ class SpeechSession:
 
 
 @torch.inference_mode()
-def synthesize(path, texts, outputs, limit, seed, voices=(), stream=None, cpu_experts=False):
+def synthesize(path, texts, outputs, limit, seed, voices=(), stream=None, cpu_experts=True):
     if len(outputs) != len(texts) or len({p.resolve() for p in outputs}) != len(texts):
         raise ValueError("provide a different --out for every --text")
     for out in outputs:
@@ -660,7 +660,7 @@ def main():
                     help="generation limit per attempt, 1 to 2048 (default: %(default)s)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--stream", action="store_true", help="also play the speech while it is generated (needs ffplay)")
-    ap.add_argument("--cpu-experts", action="store_true",
+    ap.add_argument("--cpu-experts", action=argparse.BooleanOptionalAction, default=True,
                     help="let the processor compute most of the experts that are not in VRAM")
     a = ap.parse_args()
     if not all(t.strip() for t in a.text) or not 1 <= a.max_frames <= 2048:
