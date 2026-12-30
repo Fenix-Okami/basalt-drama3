@@ -38,7 +38,7 @@ codes to the codec's vocabulary.
 
 The default limit is 600 frames (about 28 seconds) per attempt. Set `--max-frames` or
 `SpeechSession(max_frames=...)` to any integer from 1 to 2048. If a chunk reaches the
-limit, ends without audio or contains four seconds of continuous near-silence, the
+limit, ends without speech or contains four seconds of continuous near-silence, the
 generator discards that take and retries the chunk in two parts at the sentence
 boundary nearest its midpoint. A split must leave at least three letters or digits on
 each side, so short greetings keep their context. With no safe boundary the generator
@@ -50,7 +50,8 @@ The codec decodes the audio in pieces while the frames are generated, about one 
 so its VRAM use does not grow with the length of a take. After about five seconds, the decoder
 checks the last six seconds with every piece. It also checks each completed chunk before accepting it.
 The detector treats a 20 ms interval as quiet below 10% of the speech level, estimated
-from the loudest second. A deliberate long pause can trigger a retry.
+from the loudest second. A deliberate long pause can trigger a retry. A faint take whose level
+hardly varies counts as noise without speech. Whispers vary and pass.
 
 Listen for long pauses and skipped words. The model can emit an end token after speaking
 only part of the text. Neither the CLI nor the session runs a speech recognizer.

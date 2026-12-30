@@ -317,12 +317,24 @@ def _piece(codec, codes, start):
     return audio[0, 0, context * codec.frame_length:].float().cpu()
 
 
+def _levels(audio, sample_rate):
+    """20 ms RMS levels."""
+    width = sample_rate // 50
+    return audio.unfold(0, width, width).square().mean(1).sqrt().numpy()
+
+
+def _no_speech(audio, sample_rate):
+    """Silence or faint steady noise. A whisper can be as faint, but its level varies."""
+    levels = _levels(audio, sample_rate)
+    low, high = np.percentile(levels, (25, 90))
+    return bool(levels.max() < 1e-4 or levels.max() < .02 and high < 2 * low)
+
+
 def _long_pause(audio, sample_rate):
     """Measure 20 ms RMS levels against the loudest second of this chunk."""
-    width = sample_rate // 50
     if len(audio) < 4 * sample_rate:
         return False
-    levels = audio.unfold(0, width, width).square().mean(1).sqrt().numpy()
+    levels = _levels(audio, sample_rate)
     # Estimate the speech level from active seconds, even in a mostly silent take.
     seconds = np.lib.stride_tricks.sliding_window_view(levels, 50)[::25]
     speech = np.percentile(seconds, 90, axis=1).max()
@@ -363,7 +375,7 @@ class _PauseCheck:
             self.stream(_pcm16(self.parts[-1]))
         if self.count >= 5 * self.stride:
             recent = torch.cat(self.parts)[-6 * self.stride * self.codec.frame_length:]
-            if _long_pause(recent, self.codec.sample_rate):
+            if _long_pause(recent, self.codec.sample_rate) or _no_speech(recent, self.codec.sample_rate):
                 raise _Stalled
 
 
@@ -414,7 +426,7 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), s
         part = torch.cat(watch.parts)
         if part.numel() != codes.size(-1) * codec.frame_length or not part.isfinite().all():
             raise ValueError("invalid waveform")
-        if part.abs().max() < 1e-4 or _long_pause(part, codec.sample_rate):
+        if _no_speech(part, codec.sample_rate) or _long_pause(part, codec.sample_rate):
             return f"silence after {codes.size(-1)} frames"
         if stream and watch.sent < codes.size(-1):
             stream(_pcm16(part[watch.sent * codec.frame_length:]))

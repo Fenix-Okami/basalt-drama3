@@ -99,6 +99,14 @@ class RecoveryTest(unittest.TestCase):
         self.assertFalse(d._long_pause(torch.cat((speech, hiss[:-882], speech)), 44100))
         self.assertFalse(d._long_pause(torch.cat((speech, hiss * 5, speech)), 44100))
 
+    def test_no_speech(self):
+        noise = torch.randn(3 * 44100, generator=torch.Generator().manual_seed(0))
+        syllables = torch.sin(torch.linspace(0, 60, len(noise))).abs()
+        self.assertTrue(d._no_speech(noise * 0, 44100))
+        self.assertTrue(d._no_speech(noise * .003, 44100))
+        self.assertFalse(d._no_speech(noise * .003 * syllables, 44100))
+        self.assertFalse(d._no_speech(noise * .1, 44100))
+
     def test_live_pause_check_skips_prompt(self):
         check = d._PauseCheck(self.codec)
         row = torch.ones(1, 11, dtype=torch.long)
