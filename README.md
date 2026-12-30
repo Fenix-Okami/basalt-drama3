@@ -7,6 +7,8 @@
 
 <p align="center"><b><a href="https://huggingface.co/Fenix-Okami/Drama-3-Basalt">Download the weights on Hugging Face</a></b> (one file, 25.6 GB)</p>
 
+<p align="center"><b><a href="https://fenix-okami.github.io/basalt-drama3/">Listen to the demo</a></b> (24 clips of about 20 seconds, spoken 8 at a time, with the timing of each)</p>
+
 **This fork adds text to speech to [Basalt](https://github.com/jesdga95/basalt).** It runs Fish Audio Drama 3, a 35B speech model, offline
 on one 16 GB NVIDIA Blackwell card.
 
