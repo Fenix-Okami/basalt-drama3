@@ -205,6 +205,8 @@ void free_state(SessionState& st) {
 }
 
 Session::~Session() {
+    // Feature graphs can still be copying their outputs to the caller's stream.
+    if (st_.stream && (st_.wg[0][0] || st_.wg[1][0])) cudaStreamSynchronize(st_.stream);
     if (shape_windows_) basalt::log::info("basalt dense tree", "windows %lld, nodes %lld, branches %lld", shape_windows_, shape_nodes_, shape_branches_);
     st_.peer.reset();
     free_state(st_);

@@ -669,6 +669,15 @@ def main():
         except S.ConvertError as e:
             die(str(e))
         sys.exit(0 if ok else 1)
+    if a.checkpoint and checkpoint_model_type(Path(a.checkpoint)) == "fish_omni":
+        if a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab or a.sections_from or a.drafter \
+                or a.dflash2 or a.head or a.trunk or a.experts_mxfp8 or a.mlp_nvfp4 or a.head_i8 or a.dense_i8 \
+                or a.dense_q8_0 or a.ple_q or a.expert_stats or a.compat_bf16 or a.no_vision or a.stream_shards \
+                or a.requant_dense_q6k or a.dspark or a.nvfp4 or (not a.out and not a.dry_run):
+            ap.error("Drama 3 requires --out or --dry-run and accepts --name, --workers and --force")
+        import checkpoint_drama3 as D
+        D.build(a, Job, fingerprint, die)
+        return
     if not a.out:
         ap.error("--out is required")
     if a.dspark and (a.checkpoint or a.requant_dense_q6k or a.sections_from):
