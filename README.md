@@ -13,7 +13,10 @@ on one 16 GB NVIDIA Blackwell card.
 - **What it does:** turns text into speech, with up to 16 speakers in one text, voices copied from a recording, and playback while it speaks.
 - **How it fits in 16 GB:** its experts, most of the weights, are stored in 4-bit NVFP4. The most used stay in VRAM, the others in RAM.
 - **Why a fork:** audio models are [out of scope for Basalt for now](https://github.com/jesdga95/basalt/issues/1692).
-- **What you need:** Windows (Linux is untested), a Blackwell GPU, 16.9 GiB of free RAM for the experts, and to [build it yourself](docs/models/drama-3.md#set-up).
+- **What you need:** Windows (Linux is untested), a Blackwell GPU, and to [build it yourself](docs/models/drama-3.md#set-up).
+- **How much RAM:** 16.9 GiB free for the experts if the card can't hold them all, as with 16 GB. If they all fit, they stay in VRAM and
+  need no RAM. That takes about 25 GiB of free VRAM by estimate, so a 32 GB card, and is untested. Either way, the token embedding
+  takes 1 GiB of RAM, and Python some more.
 
 > **Fair warning from me, Fenix-Okami:** I only "kind of" know what I'm doing. This is one of my first ventures into inference engines, so
 > expect rough edges. If something looks wrong, it may well be, and I'd like to [hear about it](https://github.com/Fenix-Okami/basalt-drama3/issues).
@@ -30,7 +33,7 @@ python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "T
 | Whole request, from the text to the finished WAV | 3.2 times real time on short texts, 3.5 times on a 28 s passage |
 | First sound of a stream | 0.31 s after the text |
 | Words | 195 of 200 short takes transcribed back to their text, the other five by a second speech recognizer |
-| Needs | 23.84 GiB for the model file, 16.9 GiB of RAM for the experts, a Blackwell GPU |
+| Used | 23.84 GiB of disk for the model file, 16.9 GiB of RAM for the experts, the 16 GB of the card |
 | Not measured | Sound quality against Fish's own runtime, Linux, other GPUs |
 
 Speeds are with the model loaded. How these were measured: [speed](docs/models/drama-3.md#speed), [speech checks](docs/precision/drama-3.md#speech-checks).
