@@ -161,14 +161,14 @@ experts a layer in VRAM. One open Python session for each half of a column, in t
 The command with 16 texts of 8 to 13 s each, about 3 minutes of speech, on the same computer with the processor's share. One run for
 each row, from the first prompt to the last piece of sound, without loading the model:
 
-| `--batch` | All texts together | One text while it is spoken | Experts a layer in VRAM |
+| `--batch` | All texts together | Each single text | Experts a layer in VRAM |
 | ---: | ---: | ---: | ---: |
-| 1 | 3.5x real time | 4.0x | 105 |
-| 2 | 4.7x | 2.6x | 104 |
+| 1 | 3.5x real time | 3.5x | 105 |
+| 2 | 4.7x | 2.4x | 104 |
 | 4 | 5.6x | 1.5x | 100 |
 | 8 | 5.9x | 0.8x | 92 |
 
-With 8 texts, each one takes longer to make than to hear. The gain needs enough texts to keep the batch full.
+The more texts run together, the slower each one is, prompt included. With 8, each one takes longer to make than to hear. The gain needs enough texts to keep the batch full.
 
 ## Limits
 
