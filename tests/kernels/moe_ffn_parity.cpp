@@ -2,7 +2,8 @@
 // width 512, 256 experts, 8 used) on random weights and activations, against a CPU reference in double precision.
 //
 //   - top_k, router, combine, group: against their definitions on the CPU.
-//   - keep_experts: the experts on the card, their scores and their bytes after every call, against a CPU run of its rule.
+//   - keep_experts and share_experts: the experts on the card, their scores and their bytes after every call, and what goes to
+//     the host and back, against a CPU run of their rule.
 //   - the tensor-core gate_up and down (W4A16): against the dequantized weights with the activations rounded to f16 as the
 //     kernels read them; a pair's rows are bitwise the same alone and in windows of 2 to 160 rows, under PDL, and at the
 //     F=256 tensor-parallel shard width.
@@ -112,16 +113,16 @@ float bf16_to_f(uint16_t b) { return u2f((uint32_t) b << 16); }
 }  // namespace
 
 // The rule of moe.keep_experts on the CPU, and the card's state beside it after calls of one and two rows; two rows may choose
-// more experts than there are slots.
-int kept_experts_differ(std::vector<uint8_t>& experts, size_t blob) {
+// more experts than there are slots. `share`: of moe.share_experts, one row a call, with this thread as the host that answers.
+int kept_experts_differ(std::vector<uint8_t>& experts, size_t blob, bool share) {
     constexpr int kSlots = 12, kCalls = 48;
-    const float decay = exp2f(-1.0f / moe::kKeepRows);
+    const float decay = exp2f(-1.0f / (share ? moe::kShareRows : moe::kKeepRows));
     uint8_t *home, *slots;
     CK(cudaHostRegister(experts.data(), experts.size(), cudaHostRegisterMapped));
     CK(cudaHostGetDevicePointer((void**) &home, experts.data(), 0));
     CK(cudaMalloc(&slots, kSlots * blob));
     CK(cudaMemcpy(slots, experts.data(), kSlots * blob, cudaMemcpyHostToDevice));
-    const auto address = [&](int e, int slot) { return (unsigned long long) (uintptr_t) (slot < 0 ? home + e * blob : slots + slot * blob); };
+    const auto address = [&](int e, int slot) { return (unsigned long long) (uintptr_t) (slot >= 0 ? slots + slot * blob : share ? nullptr : home + e * blob); };
     std::vector<int> slot(E, -1);
     std::vector<float> score(E, 0.0f);
     std::vector<unsigned long long> at(E);
@@ -133,10 +134,19 @@ int kept_experts_differ(std::vector<uint8_t>& experts, size_t blob) {
     CK(cudaMalloc(&copies.to, 2 * K * 8));
     CK(cudaMalloc(&copies.n, 4));
     copies.total = up(std::vector<unsigned long long>(1, 0));
-    unsigned long long total = 0;
+    unsigned long long total = 0, shared = 0;
     int bad = 0;
+    moe::HostShare host;
+    CK(cudaHostAlloc((void**) &host.bell, sizeof *host.bell, cudaHostAllocMapped));
+    CK(cudaHostAlloc((void**) &host.x, H * 4, cudaHostAllocMapped));
+    CK(cudaHostAlloc((void**) &host.experts, K * 4, cudaHostAllocMapped));
+    CK(cudaHostAlloc((void**) &host.y, (size_t) K * H * 4, cudaHostAllocMapped));
+    host.rings = up(std::vector<uint32_t>(1, 0));
+    *host.bell = {};
+    float* dy;
+    CK(cudaMalloc(&dy, (size_t) K * H * 4));
     for (int call = 0; call < kCalls; ++call) {
-        const int pairs = (1 + call % 2) * K;
+        const int pairs = (share ? 1 : 1 + call % 2) * K;
         std::vector<int32_t> ids;
         for (int r = 0; r < pairs / K; ++r) {
             std::vector<int32_t> all(E);
@@ -145,12 +155,16 @@ int kept_experts_differ(std::vector<uint8_t>& experts, size_t blob) {
             ids.insert(ids.end(), all.begin(), all.begin() + K);
         }
         int32_t* dids = up(ids);
+        std::vector<float> x((size_t) H);
+        for (float& v : x) v = (float) (rng() % 1000);
+        float* dx = up(x);
+        const uint32_t rings = host.bell->ring;
         {
             basalt::kernels::PdlScope pdl(true, true);
-            moe::keep_experts(dids, pairs, kept, copies, nullptr);
+            if (share) moe::share_experts(dids, pairs, dx, H, kept, copies, host, nullptr);
+            else moe::keep_experts(dids, pairs, kept, copies, nullptr);
         }
         CK(cudaDeviceSynchronize());
-        CK(cudaFree(dids));
         std::vector<int> misses, spares;
         for (int e = 0; e < E; ++e) {
             const bool used = std::find(ids.begin(), ids.end(), e) != ids.end();
@@ -158,8 +172,12 @@ int kept_experts_differ(std::vector<uint8_t>& experts, size_t blob) {
             if (used && slot[(size_t) e] < 0) misses.push_back(e);
             if (!used && slot[(size_t) e] >= 0) spares.push_back(e);
         }
+        std::stable_sort(misses.begin(), misses.end(), [&](int a, int b) { return score[(size_t) a] > score[(size_t) b]; });
         std::stable_sort(spares.begin(), spares.end(), [&](int a, int b) { return score[(size_t) a] < score[(size_t) b]; });
-        const size_t n = std::min(misses.size(), spares.size());
+        size_t n = std::min(misses.size(), spares.size());
+        if (share)
+            for (size_t i = n; i-- > 0;)
+                if (!(score[(size_t) misses[i]] - score[(size_t) spares[i]] > moe::kShareGain)) n = i;
         for (size_t i = 0; i < n; ++i) std::swap(slot[(size_t) misses[i]], slot[(size_t) spares[i]]);
         total += n;
         const auto dat = down_(kept.blobs, E);
@@ -167,15 +185,36 @@ int kept_experts_differ(std::vector<uint8_t>& experts, size_t blob) {
         const auto bytes = down_(slots, kSlots * blob);
         for (int e = 0; e < E; ++e)
             if (const int s = slot[(size_t) e]; s >= 0) bad += std::memcmp(&bytes[s * blob], &experts[e * blob], blob) != 0;
+        if (share) {   // the host's half: the call it got, then its rows in the pairs left to it and no others
+            const bool any = misses.size() > n;
+            bad += host.bell->ring != rings + any;
+            if (any) bad += host.bell->home != home || std::memcmp(host.x, x.data(), x.size() * 4) != 0;
+            for (int i = 0; any && i < pairs * H; ++i) host.y[i] = (float) (call * pairs * H + i);
+            CK(cudaMemset(dy, 0xff, (size_t) pairs * H * 4));
+            host.bell->done = host.bell->ring;
+            moe::take_shared(dids, pairs, kept.blobs, host, dy, H, nullptr);
+            CK(cudaDeviceSynchronize());
+            const auto y = down_(dy, (size_t) pairs * H);
+            for (int p = 0; p < pairs; ++p) {
+                const bool ours = slot[(size_t) ids[(size_t) p]] < 0;
+                shared += ours;
+                if (any) bad += host.experts[p] != (ours ? ids[(size_t) p] : -1);
+                for (int i = p * H; i < (p + 1) * H; ++i) bad += ours ? y[(size_t) i] != host.y[i] : f2u(y[(size_t) i]) != ~0u;
+            }
+        }
+        CK(cudaFree(dids));
+        CK(cudaFree(dx));
     }
     bad += down_(copies.total, 1)[0] != total;
     const auto dscore = down_(kept.scores, E);
     for (int e = 0; e < E; ++e) bad += std::fabs(dscore[(size_t) e] - score[(size_t) e]) > 1e-5f;
     for (void* p : {(void*) slots, (void*) kept.blobs, (void*) kept.scores, (void*) copies.from, (void*) copies.to, (void*) copies.n,
-                    (void*) copies.total}) CK(cudaFree(p));
+                    (void*) copies.total, (void*) host.rings, (void*) dy}) CK(cudaFree(p));
+    for (void* p : {(void*) host.bell, (void*) host.x, (void*) host.experts, (void*) host.y}) CK(cudaFreeHost(p));
     CK(cudaHostUnregister(experts.data()));
-    std::printf("keep_experts: %llu copies over %d calls, places, bytes and scores that differ from the CPU's rule: %d  %s\n", total,
-                kCalls, bad, bad ? "FAIL" : "ok");
+    std::printf("%s: %llu copies and %llu pairs for the host over %d calls, what differs from the CPU's rule: %d  %s\n",
+                share ? "share_experts" : "keep_experts", total, shared, kCalls, bad, bad || (share && !(total && shared)) ? "FAIL" : "ok");
+    if (share && !(total && shared)) ++bad;
     return bad;
 }
 
@@ -211,7 +250,8 @@ int main(int argc, char** argv) {
         sg[e] = tail[0]; su[e] = tail[1]; sd[e] = tail[2];
         gate[e].scale = sg[e]; upm[e].scale = su[e]; dn[e].scale = sd[e];
     }
-    fails += kept_experts_differ(hexperts, blob) != 0;
+    fails += kept_experts_differ(hexperts, blob, false) != 0;
+    fails += kept_experts_differ(hexperts, blob, true) != 0;
     uint8_t* dexp = up(hexperts);
     const moe::Experts ex{dexp, blob, E, H, F};
 

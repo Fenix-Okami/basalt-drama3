@@ -44,7 +44,7 @@ CODEC_SHA256 = "74fc41c5a7151c6f350af8bd7e5d6e3accfcc7f3dfbfac23afd35af07052bb2f
 def _library():
     lib = ct.CDLL(str(LIBRARY))
     ptr = ct.c_void_p
-    lib.drama3_open.argtypes = (ct.c_char_p, ct.c_int, ct.c_int)
+    lib.drama3_open.argtypes = (ct.c_char_p, ct.c_int, ct.c_int, ct.c_int)
     lib.drama3_open.restype = ptr
     lib.drama3_close.argtypes = (ptr,)
     lib.drama3_close.restype = None
@@ -71,9 +71,10 @@ def _checked(pack, name):
 class Backbone(torch.nn.Module):
     """Fish's one-sequence backbone interface. Keep the embedding on the host and the decoder on CUDA."""
 
-    def __init__(self, pack, cfg, device):
+    def __init__(self, pack, cfg, device, cpu_experts=False):
         super().__init__()
         self.lib = _library()
+        self.cpu_experts = cpu_experts
         self.pack, self.cfg, self.device = pack, cfg, device
         self.handle = None
         self.pos = 0
@@ -96,7 +97,8 @@ class Backbone(torch.nn.Module):
     def setup_caches(self, *, max_batch_size, max_seq_len):
         if max_batch_size != 1 or self.handle:
             raise ValueError("expected one new speech sequence")
-        self.handle = self.lib.drama3_open(self.pack.path.encode("utf-8"), max_seq_len, self.device.index)
+        self.handle = self.lib.drama3_open(self.pack.path.encode("utf-8"), max_seq_len, self.device.index,
+                                             self.cpu_experts)
         if not self.handle:
             raise RuntimeError(self.lib.drama3_error().decode())
 
@@ -463,8 +465,8 @@ def _tower(pack, cfg, device):
     return tower.eval()
 
 
-def _open_model(pack, cfg, tokenizer, capacity, device, keep=False):
-    backbone = Backbone(pack, cfg, device)
+def _open_model(pack, cfg, tokenizer, capacity, device, keep=False, cpu_experts=False):
+    backbone = Backbone(pack, cfg, device, cpu_experts)
     backbone.keep = keep
     model = FishOmniModel(cfg, backbone, _tower(pack, cfg, device), tokenizer).eval()
     torch.cuda.empty_cache()
@@ -481,14 +483,14 @@ def _close(model):
     model.backbone.close()
 
 
-def _render_batch(pack, texts, limit, seed, device, voices=(), stream=None):
+def _render_batch(pack, texts, limit, seed, device, voices=(), stream=None, cpu_experts=False):
     cfg, tokenizer = _settings(pack)
     codec, voices = _codec(pack, device, limit, voices)
     jobs = [_job(text, cfg, tokenizer, voices) for text in texts]
     # A split retry can turn a single chunk into two history-bearing prompts.
     room = max(DRAMA3_MAX_PROMPT_ROWS if len(chunks) > 1 or len(_retry_parts(chunks[0])) > 1 else len(first)
                for chunks, first in jobs)
-    model = _open_model(pack, cfg, tokenizer, room + limit, device, bool(voices))
+    model = _open_model(pack, cfg, tokenizer, room + limit, device, bool(voices), cpu_experts)
     try:
         return [_utterance(model, codec, chunks, first, limit, seed, i, voices, stream)
                 for i, (chunks, first) in enumerate(jobs, 1)], codec.sample_rate, codec.frame_length
@@ -573,12 +575,13 @@ def _player():
 class SpeechSession:
     """A single in-process speaker. The context owns the model and codec until exit."""
 
-    def __init__(self, path, *, max_frames=DRAMA3_CHUNK_MAX_NEW_TOKENS, voices=()):
+    def __init__(self, path, *, max_frames=DRAMA3_CHUNK_MAX_NEW_TOKENS, voices=(), cpu_experts=False):
         if not 1 <= max_frames <= 2048:
             raise ValueError("expected 1 to 2048 frames per attempt")
         self.pack = ModelFile(str(Path(path).resolve()))
         self.limit = max_frames
         self.samples = tuple(voices)   # (audio path, transcript) pairs
+        self.cpu_experts = cpu_experts
         self.model = self.codec = None
 
     @torch.inference_mode()
@@ -591,7 +594,7 @@ class SpeechSession:
         codec, self.voices = _codec(self.pack, self.device, self.limit, self.samples)
         _prompt("a", tokenizer, cfg, Drama3History(), self.voices)   # reject unusable voices before the backbone loads
         self.model = _open_model(self.pack, cfg, tokenizer, DRAMA3_MAX_PROMPT_ROWS + self.limit, self.device,
-                                 bool(self.voices))
+                                 bool(self.voices), self.cpu_experts)
         self.codec = codec
         return self
 
@@ -615,7 +618,7 @@ class SpeechSession:
 
 
 @torch.inference_mode()
-def synthesize(path, texts, outputs, limit, seed, voices=(), stream=None):
+def synthesize(path, texts, outputs, limit, seed, voices=(), stream=None, cpu_experts=False):
     if len(outputs) != len(texts) or len({p.resolve() for p in outputs}) != len(texts):
         raise ValueError("provide a different --out for every --text")
     for out in outputs:
@@ -623,7 +626,7 @@ def synthesize(path, texts, outputs, limit, seed, voices=(), stream=None):
             raise FileExistsError(out)
     pack = ModelFile(str(path.resolve()))
     device = torch.device("cuda", torch.cuda.current_device())
-    jobs, sample_rate, frame_length = _render_batch(pack, texts, limit, seed, device, voices, stream)
+    jobs, sample_rate, frame_length = _render_batch(pack, texts, limit, seed, device, voices, stream, cpu_experts)
     torch.cuda.empty_cache()
     _write_batch(jobs, outputs, sample_rate, frame_length)
 
@@ -639,6 +642,8 @@ def main():
                     help="generation limit per attempt, 1 to 2048 (default: %(default)s)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--stream", action="store_true", help="also play the speech while it is generated (needs ffplay)")
+    ap.add_argument("--cpu-experts", action="store_true",
+                    help="let the processor compute most of the experts that are not in VRAM")
     a = ap.parse_args()
     if not all(t.strip() for t in a.text) or not 1 <= a.max_frames <= 2048:
         ap.error("provide text and a frame limit between 1 and 2048")
@@ -647,7 +652,8 @@ def main():
     if a.stream and not shutil.which("ffplay"):
         ap.error("--stream needs ffplay, which comes with FFmpeg, on the PATH")
     with _player() if a.stream else nullcontext() as stream:
-        synthesize(a.model, a.text, a.out, a.max_frames, a.seed, list(zip(a.voice, a.voice_text)), stream)
+        synthesize(a.model, a.text, a.out, a.max_frames, a.seed, list(zip(a.voice, a.voice_text)), stream,
+                   a.cpu_experts)
 
 
 if __name__ == "__main__":

@@ -102,7 +102,7 @@ int main(int argc, char** argv) try {
     }
     auto rows = embeddings(path);
     using Handle = std::unique_ptr<Drama3Session, decltype(&drama3_close)>;
-    Handle h(drama3_open(path, n, 0), drama3_close);
+    Handle h(drama3_open(path, n, 0, 0), drama3_close);
     if (!h) throw std::runtime_error(drama3_error());
     std::vector<float> hidden(n * width), cached(n * width);
     std::array<float, 4097> logits{}, scores{};
@@ -129,6 +129,19 @@ int main(int argc, char** argv) try {
     if (!drama3_prefill_embeddings(h.get(), rows.data(), 1, cached.data(), scores.data()))
         throw std::runtime_error("accepted a non-finite embedding");
     std::printf("ok: %d hidden rows and %zu scores, host and both CUDA streams agree\n", n, scores.size());
+    // The CPU's share rounds the rows its experts read, so they come close to the card's alone.
+    h.reset();
+    h.reset(drama3_open(path, n, 0, 1));
+    if (!h) throw std::runtime_error(drama3_error());
+    check(drama3_prefill(h.get(), ids, n, cached.data(), scores.data()));
+    double apart = 0, size = 0;
+    for (size_t i = 0; i < hidden.size(); ++i) {
+        apart += (cached[i] - hidden[i]) * (cached[i] - hidden[i]);
+        size += hidden[i] * hidden[i];
+    }
+    std::printf("with a CPU share: relative RMS difference of the hidden rows %.4f\n", std::sqrt(apart / size));
+    if (std::max_element(scores.begin(), scores.end()) - scores.begin() != top)
+        throw std::runtime_error("the CPU's share changes the first semantic prediction");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Drama 3 session: %s\n", e.what());

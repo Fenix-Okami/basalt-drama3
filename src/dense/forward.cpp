@@ -146,16 +146,24 @@ bool forward_window(Model& m, SessionState& st, const int32_t* tokens, int T, in
     return launch_window(m, st, tokens, T, pos, pos3, err, tree);
 }
 
-model::Result Session::prepare_features() {
+model::Result Session::prepare_features(bool share) {
     if (m_.o.sessions != 1 || m_.split || drafter_ || block_ || m_.wd.head.type != kTypeF8 || !m_.wd.head.row_scales)
         return fail("feature rows require a dedicated single-card decoder with an FP8 head");
     if (auto r = prepare(); !r.ok()) return r;
     // Layers that keep their most used experts on the card start with their first ones there.
     const size_t E = (size_t) g_.moe_experts, blob = kernels::moe::blob_bytes(g_.n_embd, g_.moe_ff);
+    if (share && std::any_of(m_.wd.layers.begin(), m_.wd.layers.end(), [](const Layer& L) { return L.n_slots > 0; })) {
+        std::string err;
+        if (!(host_experts_ = HostExperts::make(g_, err))) return fail(err);
+        m_.wmoe.host = host_experts_->share();
+    }
     std::vector<unsigned long long> at(E);
     for (const Layer& L : m_.wd.layers) {
         if (L.n_slots <= 0) continue;
-        for (size_t e = 0; e < E; ++e) at[e] = (uintptr_t) ((e < (size_t) L.n_slots ? L.expert_slots : L.experts) + e * blob);
+        for (size_t e = 0; e < E; ++e) {
+            const bool kept = e < (size_t) L.n_slots;
+            at[e] = !kept && host_experts_ ? 0 : (uintptr_t) ((kept ? L.expert_slots : L.experts) + e * blob);
+        }
         if (cudaMemcpy(L.expert_slots, L.experts, L.n_slots * blob, cudaMemcpyDefault) != cudaSuccess ||
             cudaMemcpy(L.expert_blobs, at.data(), E * sizeof(at[0]), cudaMemcpyHostToDevice) != cudaSuccess ||
             cudaMemset(L.expert_scores, 0, E * sizeof(*L.expert_scores)) != cudaSuccess)
@@ -166,11 +174,12 @@ model::Result Session::prepare_features() {
     return {};
 }
 
-model::Result Session::expert_copies(uint64_t& n) {
+model::Result Session::expert_use(uint64_t& copied, uint64_t& computed) {
     unsigned long long total = 0;
     if (g_.moe_experts > 0 && cudaMemcpy(&total, m_.wmoe.copies.total, sizeof total, cudaMemcpyDeviceToHost) != cudaSuccess)
         return fail("could not read the experts' copy count");
-    n = total;
+    copied = total;
+    computed = host_experts_ ? host_experts_->computed() : 0;
     return {};
 }
 
@@ -209,6 +218,7 @@ model::Result Session::features(const FeatureRows& rows) {
         if (s.first < 0 || s.count < 0 || s.first > width - s.count || (s.count && !s.dest))
             return fail("invalid feature output range");
     if (auto r = kv_back(rows.pos + rows.count); !r.ok()) return r;
+    if (host_experts_) host_experts_->wake();
     const auto stream = st_.stream;
     const auto caller = static_cast<cudaStream_t>(rows.stream);
     const auto kind = rows.device ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost;

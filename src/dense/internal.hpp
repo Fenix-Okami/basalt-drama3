@@ -124,6 +124,7 @@ struct MoeScratch {
     unsigned long long* ptr = nullptr;   // moe_plan's groups: [tile * used] blobs, start [tile * used + 2], n_groups [1]
     int32_t *start = nullptr, *n_groups = nullptr;
     kernels::moe::ExpertCopies copies;   // keep_experts': [tile * used] each, their number and its sum [1]
+    kernels::moe::HostShare host;        // one-row windows' hand-off to the CPU (host_experts.hpp), without a bell when it has none
 };
 
 /// The prompt chunk's scratch (kChunk rows), its mixer and FFN buffers sharing memory.

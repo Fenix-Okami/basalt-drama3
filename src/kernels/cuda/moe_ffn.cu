@@ -1,6 +1,7 @@
 // src/kernels/cuda/moe_ffn.cu - the routed-expert FFN steps of moe_ffn.hpp (the decode experts' products: moe_tile.cu).
 #include "basalt/kernels/moe_ffn.hpp"
 
+#include "basalt/kernels/doorbell.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
 
@@ -113,13 +114,44 @@ __global__ void __launch_bounds__(1024) group_kernel(const int32_t* __restrict__
     }
 }
 
-// A block with a thread an expert. A chosen expert that is not on the card (a miss) takes the slot of the kept one whose score
-// ranks as the miss does among the misses. What the kernel before writes (idx) is not __restrict__: such a load may be moved
-// above the wait.
-__global__ void __launch_bounds__(kMaxExperts) keep_kernel(const int32_t* idx, int pairs, KeptExperts k, float decay, ExpertCopies c) {
-    __shared__ int s_used[kMaxExperts], s_miss[kMaxExperts];
-    __shared__ float s_key[kMaxExperts];   // the score of a kept expert no row chose, else infinity
-    __shared__ unsigned long long s_slot[kMaxExperts];
+// The lowest `v` of the block's threads, the lowest thread's on a tie: its thread, or -1 when all are infinite.
+__device__ __forceinline__ int block_lowest(float v, float* red, int* at) {
+    int i = threadIdx.x;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const float u = __shfl_xor_sync(0xffffffffu, v, o);
+        const int j = __shfl_xor_sync(0xffffffffu, i, o);
+        if (u < v || (u == v && j < i)) {
+            v = u;
+            i = j;
+        }
+    }
+    const int warp = threadIdx.x >> 5;
+    if ((threadIdx.x & 31) == 0) {
+        red[warp] = v;
+        at[warp] = i;
+    }
+    __syncthreads();
+    v = red[0];
+    i = at[0];
+    for (int w = 1; w < (int) blockDim.x >> 5; ++w)
+        if (red[w] < v) {
+            v = red[w];
+            i = at[w];
+        }
+    __syncthreads();
+    return v < INFINITY ? i : -1;
+}
+
+// A block with a thread an expert. The chosen experts that are not on the card (misses) take the slots of the kept ones no row
+// chose, the highest score that of the lowest, while it exceeds it by more than `gain`. What the kernel before writes (idx, x)
+// is not __restrict__: such a load may be moved above the wait. With a bell, the misses left, their row x and a ring go to
+// the host.
+__global__ void __launch_bounds__(kMaxExperts) keep_kernel(const int32_t* idx, int pairs, KeptExperts k, float decay, float gain,
+                                                           ExpertCopies c, const float* x, int hidden, HostShare h) {
+    __shared__ int s_used[kMaxExperts], s_at[kMaxExperts / 32];
+    __shared__ float s_score[kMaxExperts], s_red[kMaxExperts / 32];
+    __shared__ unsigned long long s_blob[kMaxExperts];
     pdl_wait();
     const int e = threadIdx.x;
     s_used[e] = 0;
@@ -127,33 +159,53 @@ __global__ void __launch_bounds__(kMaxExperts) keep_kernel(const int32_t* idx, i
     for (int i = e; i < pairs; i += blockDim.x) s_used[idx[i]] = 1;
     __syncthreads();
     const bool in = e < k.n_expert;
-    const unsigned long long home = (unsigned long long) k.home + (size_t) e * k.blob;
-    const bool used = s_used[e] != 0, kept = in && k.blobs[e] != home, miss = used && !kept, spare = kept && !used;
+    const unsigned long long home = (unsigned long long) k.home + (size_t) e * k.blob, away = h.bell ? 0ull : home;
+    s_blob[e] = in ? k.blobs[e] : away;
+    const bool used = s_used[e] != 0, kept = s_blob[e] != away;
     const float score = in ? k.scores[e] * decay + (used ? 1.0f : 0.0f) : 0.0f;
     if (in) k.scores[e] = score;
-    s_miss[e] = miss;
-    s_key[e] = spare ? score : INFINITY;
-    __syncthreads();
-    int misses = 0, spares = 0, rank = 0;
-    for (int j = 0; j < k.n_expert; ++j) {
-        misses += s_miss[j];
-        spares += s_key[j] < INFINITY;
-        rank += miss ? s_miss[j] && j < e : s_key[j] < score || (s_key[j] == score && j < e);
-    }
-    const int n = misses < spares ? misses : spares;
-    if (spare && rank < n) {
-        s_slot[rank] = k.blobs[e];
-        k.blobs[e] = home;
-    }
-    __syncthreads();
-    if (miss && rank < n) {
-        c.from[rank] = home;
-        c.to[rank] = k.blobs[e] = s_slot[rank];
+    s_score[e] = score;
+    const bool any = __syncthreads_or(used && !kept);
+    float need = used && !kept ? -score : INFINITY, spare = kept && !used ? score : INFINITY;
+    int n = 0;
+    while (any) {
+        const int to = block_lowest(need, s_red, s_at);
+        const int from = to < 0 ? -1 : block_lowest(spare, s_red, s_at);
+        if (from < 0 || !(s_score[to] - s_score[from] > gain)) break;
+        if (e == from) {
+            k.blobs[e] = away;
+            spare = INFINITY;
+        }
+        if (e == to) {
+            c.from[n] = home;
+            c.to[n] = k.blobs[e] = s_blob[from];
+            need = INFINITY;
+        }
+        ++n;
     }
     if (e == 0) {
         *c.n = n;
         *c.total += n;
     }
+    if (!h.bell || !__syncthreads_or(need < INFINITY)) return;
+    for (int i = e; i < pairs; i += blockDim.x) h.experts[i] = k.blobs[idx[i]] ? -1 : idx[i];
+    for (int i = e; i < hidden; i += blockDim.x) h.x[i] = x[i];
+    if (e == 0) h.bell->home = k.home;
+    __threadfence_system();
+    __syncthreads();
+    if (e == 0) doorbell_store_release(&h.bell->ring, ++*h.rings);
+}
+
+// A block a pair.
+__global__ void __launch_bounds__(256) take_kernel(const int32_t* idx, const unsigned long long* blobs, HostShare h, float* y, int hidden) {
+    pdl_wait();
+    const int p = blockIdx.x;
+    if (blobs[idx[p]]) return;
+    __shared__ bool ready;
+    if (threadIdx.x == 0) ready = doorbell_spin(&h.bell->done, *h.rings, &h.bell->abort, 8);
+    __syncthreads();
+    if (!ready) return;
+    for (int c = threadIdx.x; c < hidden; c += blockDim.x) y[(size_t) p * hidden + c] = __ldcv(h.y + (size_t) p * hidden + c);
 }
 
 // The copies in pieces of one load a thread, dealt out in turn over the grid whatever the copies' number.
@@ -274,19 +326,37 @@ void group(const int32_t* idx, int T, int n_used, int n_expert, int32_t* bounds,
     check("moe group");
 }
 
-void keep_experts(const int32_t* idx, int pairs, const KeptExperts& k, const ExpertCopies& c, void* stream) {
+namespace {
+void keep(const int32_t* idx, int pairs, const KeptExperts& k, int rows, float gain, const ExpertCopies& c, const float* x, int hidden,
+          const HostShare& h, void* stream) {
     if (pairs <= 0) return;
     if (k.n_expert > kMaxExperts || k.blob % sizeof(uint4) != 0) {
         basalt::log::error("basalt", "moe keep_experts: %d experts of %zu bytes (at most %d, whole 16-byte words)", k.n_expert,
                            k.blob, kMaxExperts);
         std::abort();
     }
-    const cudaStream_t s = (cudaStream_t) stream;
-    launch_pdl(keep_kernel, dim3(1), dim3(k.n_expert <= 256 ? 256 : kMaxExperts), 0, s, idx, pairs, k, exp2f(-1.0f / kKeepRows), c);
+    launch_pdl(keep_kernel, dim3(1), dim3(k.n_expert <= 256 ? 256 : kMaxExperts), 0, (cudaStream_t) stream, idx, pairs, k,
+               exp2f(-1.0f / rows), gain, c, x, hidden, h);
     check("moe keep_experts");
-    launch_pdl(copy_kernel, dim3(kCopyBlocks), dim3(kCopyThreads), 0, s, c, (int) (k.blob / sizeof(uint4)));
+    launch_pdl(copy_kernel, dim3(kCopyBlocks), dim3(kCopyThreads), 0, (cudaStream_t) stream, c, (int) (k.blob / sizeof(uint4)));
     check("moe keep_experts/copy");
     pdl_state().plain = pdl_state().on ? 1 : 0;
+}
+}  // namespace
+
+void keep_experts(const int32_t* idx, int pairs, const KeptExperts& k, const ExpertCopies& c, void* stream) {
+    keep(idx, pairs, k, kKeepRows, -INFINITY, c, nullptr, 0, {}, stream);
+}
+
+void share_experts(const int32_t* idx, int pairs, const float* x, int hidden, const KeptExperts& k, const ExpertCopies& c,
+                   const HostShare& h, void* stream) {
+    keep(idx, pairs, k, kShareRows, kShareGain, c, x, hidden, h, stream);
+}
+
+void take_shared(const int32_t* idx, int pairs, const unsigned long long* blobs, const HostShare& h, float* y, int hidden, void* stream) {
+    if (pairs <= 0) return;
+    launch_pdl(take_kernel, dim3(pairs), dim3(256), 0, (cudaStream_t) stream, idx, blobs, h, y, hidden);
+    check("moe take_shared");
 }
 
 void combine(uint16_t* resid, const float* y, const float* wgt, const float* sgate, int ld, const float* shared, int T, int n_used,
