@@ -6,11 +6,12 @@ import ctypes as ct
 import hashlib
 import io
 import json
+import shutil
+import subprocess
 import sys
 import time
 import wave
-from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -299,6 +300,21 @@ def _retry_parts(chunk):
     return left, right
 
 
+def _pcm16(audio):
+    return (audio * 32768).round().clamp(-32768, 32767).numpy().astype("<i2").tobytes()
+
+
+def _piece(codec, codes, start):
+    """Decode the audio from frame `start` on. Up to rounding, the result matches a decode of all frames."""
+    quantizer, codes = codec.quantizer, codes.unsqueeze(0)
+    # The attention may read every earlier frame. The convolutions reach back fewer than 12.
+    hidden = quantizer.post_module(quantizer.semantic_quantizer.from_codes(codes[:, :1])[0]
+                                   + quantizer.quantizer.from_codes(codes[:, 1:])[0])
+    context = min(start, 12)
+    audio = codec.decoder(quantizer.upsample(hidden[..., start - context:]))
+    return audio[0, 0, context * codec.frame_length:].float().cpu()
+
+
 def _long_pause(audio, sample_rate):
     """Measure 20 ms RMS levels against the loudest second of this chunk."""
     width = sample_rate // 50
@@ -317,34 +333,41 @@ class _Stalled(Exception):
 
 
 class _PauseCheck:
-    """Observe completed frames outside the captured decoder. The first input is a prompt row."""
+    """Observe completed frames outside the captured decoder. The first input is a prompt row.
 
-    def __init__(self, codec):
+    `stream` receives the audio of every eight frames as PCM16 bytes. The caller sends the rest of an accepted take.
+    """
+
+    def __init__(self, codec, stream=None):
         self.codec = codec
+        self.stream = stream
         self.stride = round(codec.sample_rate / codec.frame_length)
-        self.rows = deque(maxlen=6 * self.stride)
+        self.rows = []
         self.count = -1
+        self.sent = 0
 
     def observe(self, previous):
         self.count += 1
         if self.count == 0:
             return
         self.rows.append(previous[0, 1:])
+        if self.stream and self.count % 8 == 0:
+            self.stream(_pcm16(_piece(self.codec, torch.stack(self.rows, dim=-1), self.sent)))
+            self.sent = self.count
         if self.count >= 5 * self.stride and self.count % self.stride == 0:
-            codes = torch.stack(tuple(self.rows), dim=-1).unsqueeze(0)
+            codes = torch.stack(self.rows[-6 * self.stride:], dim=-1).unsqueeze(0)
             pcm = self.codec.from_indices(codes)[0, 0].float().cpu()
             if _long_pause(pcm, self.codec.sample_rate):
                 raise _Stalled
 
 
-def _attempt(model, prompt, limit, codec):
+def _attempt(model, prompt, limit, watch):
     backbone = model.backbone
     # With voices, read everything before the first user turn as one chunk. Only that chunk is kept.
     size = int((prompt[:, 0] == prompt[0, 0]).nonzero()[1]) if backbone.keep else len(prompt)
     backbone.pos = 0
     backbone.decode_start = None
     started = time.perf_counter()
-    watch = _PauseCheck(codec)
     model.audio_decoder.pause_check = watch
     try:
         frames, reason = generate_drama3(model, prompt, max_new_tokens=limit, prefill_chunk_size=size,
@@ -367,7 +390,7 @@ def _attempt(model, prompt, limit, codec):
     return codes, reason
 
 
-def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=()):
+def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), stream=None):
     history = Drama3History()
     torch.manual_seed(seed)
     outputs = []
@@ -375,7 +398,8 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=()):
     def generate(text, prompt=None):
         if prompt is None:
             prompt = _prompt(text, model.tokenizer, model.config, history, voices)
-        codes, reason = _attempt(model, prompt, limit, codec)
+        watch = _PauseCheck(codec, stream)
+        codes, reason = _attempt(model, prompt, limit, watch)
         if codes is None:
             return reason
         # Check the final partial interval as well. Keep only accepted PCM and history.
@@ -384,6 +408,8 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=()):
             raise ValueError("invalid waveform")
         if part.abs().max() < 1e-4 or _long_pause(part, codec.sample_rate):
             return f"silence after {codes.size(-1)} frames"
+        if stream and watch.sent < codes.size(-1):
+            stream(_pcm16(part[watch.sent * codec.frame_length:]))
         outputs.append(part)
         history.push(text, codes)
         return None
@@ -455,7 +481,7 @@ def _close(model):
     model.backbone.close()
 
 
-def _render_batch(pack, texts, limit, seed, device, voices=()):
+def _render_batch(pack, texts, limit, seed, device, voices=(), stream=None):
     cfg, tokenizer = _settings(pack)
     codec, voices = _codec(pack, device, limit, voices)
     jobs = [_job(text, cfg, tokenizer, voices) for text in texts]
@@ -464,7 +490,7 @@ def _render_batch(pack, texts, limit, seed, device, voices=()):
                for chunks, first in jobs)
     model = _open_model(pack, cfg, tokenizer, room + limit, device, bool(voices))
     try:
-        return [_utterance(model, codec, chunks, first, limit, seed, i, voices)
+        return [_utterance(model, codec, chunks, first, limit, seed, i, voices, stream)
                 for i, (chunks, first) in enumerate(jobs, 1)], codec.sample_rate, codec.frame_length
     finally:
         _close(model)
@@ -519,17 +545,29 @@ def _write_batch(jobs, outputs, sample_rate, frame_length):
     # Only roll back files that this call created exclusively.
     with ExitStack() as rollback:
         for parts, out in zip(jobs, outputs, strict=True):
-            pcm = (torch.cat(parts) * 32768).round().clamp(-32768, 32767).numpy().astype("<i2")
+            pcm = _pcm16(torch.cat(parts))
             with out.open("xb") as f:
                 rollback.callback(out.unlink, missing_ok=True)
                 with wave.open(f, "wb") as wav:
-                    wav.setparams((1, 2, sample_rate, len(pcm), "NONE", "not compressed"))
-                    wav.writeframes(pcm.tobytes())
+                    wav.setparams((1, 2, sample_rate, len(pcm) // 2, "NONE", "not compressed"))
+                    wav.writeframes(pcm)
         rollback.pop_all()
     for parts, out in zip(jobs, outputs):
         samples = sum(p.numel() for p in parts)
         print(f"Wrote {out} ({samples // frame_length} frames, {samples / sample_rate:.2f} s, "
               f"{sample_rate} Hz mono PCM16)")
+
+
+@contextmanager
+def _player():
+    """Play the codec's PCM16 on the default output. Leaving waits until everything has been heard."""
+    with subprocess.Popen(["ffplay", "-v", "error", "-nodisp", "-autoexit", "-infbuf", "-probesize", "32", "-f", "s16le",
+                           "-ar", "44100", "-ch_layout", "mono", "-i", "-"], stdin=subprocess.PIPE) as process:
+        def play(pcm):
+            process.stdin.write(pcm)
+            process.stdin.flush()
+
+        yield play
 
 
 class SpeechSession:
@@ -558,14 +596,16 @@ class SpeechSession:
         return self
 
     @torch.inference_mode()
-    def speak(self, text, out, *, seed=42):
+    def speak(self, text, out, *, seed=42, stream=None):
+        """Write one WAV. `stream` is called with each piece of its audio, as PCM16 bytes, while the rest is generated."""
         if self.model is None:
             raise RuntimeError("open a speech session first")
         out = Path(out)
         if out.exists():
             raise FileExistsError(out)
         chunks, first = _job(text, self.model.config, self.model.tokenizer, self.voices)
-        parts = _utterance(self.model, self.codec, chunks, first, self.limit, seed, voices=self.voices)
+        parts = _utterance(self.model, self.codec, chunks, first, self.limit, seed, voices=self.voices,
+                           stream=stream)
         _write_batch([parts], [out], self.codec.sample_rate, self.codec.frame_length)
 
     def __exit__(self, *exc):
@@ -575,7 +615,7 @@ class SpeechSession:
 
 
 @torch.inference_mode()
-def synthesize(path, texts, outputs, limit, seed, voices=()):
+def synthesize(path, texts, outputs, limit, seed, voices=(), stream=None):
     if len(outputs) != len(texts) or len({p.resolve() for p in outputs}) != len(texts):
         raise ValueError("provide a different --out for every --text")
     for out in outputs:
@@ -583,7 +623,7 @@ def synthesize(path, texts, outputs, limit, seed, voices=()):
             raise FileExistsError(out)
     pack = ModelFile(str(path.resolve()))
     device = torch.device("cuda", torch.cuda.current_device())
-    jobs, sample_rate, frame_length = _render_batch(pack, texts, limit, seed, device, voices)
+    jobs, sample_rate, frame_length = _render_batch(pack, texts, limit, seed, device, voices, stream)
     torch.cuda.empty_cache()
     _write_batch(jobs, outputs, sample_rate, frame_length)
 
@@ -598,12 +638,16 @@ def main():
     ap.add_argument("--max-frames", type=int, default=DRAMA3_CHUNK_MAX_NEW_TOKENS,
                     help="generation limit per attempt, 1 to 2048 (default: %(default)s)")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--stream", action="store_true", help="also play the speech while it is generated (needs ffplay)")
     a = ap.parse_args()
     if not all(t.strip() for t in a.text) or not 1 <= a.max_frames <= 2048:
         ap.error("provide text and a frame limit between 1 and 2048")
     if len(a.voice) != len(a.voice_text):
         ap.error("provide a --voice-text for every --voice")
-    synthesize(a.model, a.text, a.out, a.max_frames, a.seed, list(zip(a.voice, a.voice_text)))
+    if a.stream and not shutil.which("ffplay"):
+        ap.error("--stream needs ffplay, which comes with FFmpeg, on the PATH")
+    with _player() if a.stream else nullcontext() as stream:
+        synthesize(a.model, a.text, a.out, a.max_frames, a.seed, list(zip(a.voice, a.voice_text)), stream)
 
 
 if __name__ == "__main__":
