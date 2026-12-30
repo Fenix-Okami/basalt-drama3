@@ -1,4 +1,7 @@
-"""Fish Audio Drama 3 ModelOpt NVFP4 backbone, BF16 codebook tower and waveform codec."""
+"""Fish Audio Drama 3: the backbone, BF16 codebook tower and waveform codec of Fish's own release.
+
+The release stores the routed experts as E4M3 with 128 x 128 block scales. They are rounded to NVFP4 here.
+"""
 from __future__ import annotations
 
 import copy
@@ -12,10 +15,20 @@ import checkpoint_qwen35 as Q
 import checkpoint_qwen35moe as M
 import model_sections as S
 
-NAME = "Fish Audio Drama 3 NVFP4"
+NAME = "Fish Audio Drama 3 NVFP4 (weights of 2026-10-29)"
+REVISION = "9718202c34c295af2c12a665b715f2669797a2c3"    # of fishaudio/drama-3
+# Over the bytes of its one-dimensional tensors in checkpoint order. Every shard holds some of them.
+WEIGHTS_SHA256 = "73111c0995812a776c4415da238908c41fb3f5b730a9bb667f0a9dbe2bbff046"
 CODEC_SHA256 = "74fc41c5a7151c6f350af8bd7e5d6e3accfcc7f3dfbfac23afd35af07052bb2f"
 TOWER = ("audio_decoder.", "audio_decoder_mtp_shared.", "audio_decoder_mtp.")
-EXPERT_COUNTS = (192, 256)
+FP8 = {"quant_method": "bsgemm-moe", "weight_block_size": [128, 128]}
+# The runtime reads fish/config.json to learn the format of the experts in the pack.
+NVFP4 = {"quant_method": "modelopt", "quant_algo": "W4A16_NVFP4", "group_size": 16}
+# The Community License requires this attribution. The release has no notice file to copy it from.
+NOTICE = ("These Fish Audio Materials are licensed under the Fish Audio Community License, Version 1.0. "
+          "Copyright © 39 AI, INC. All Rights Reserved.\n\n"
+          "Built with Fish Audio. Modified for Basalt: FP8 experts rounded to NVFP4, Q8_0 projections "
+          "and an FP8 output head. The codebook weights and codec are unchanged.\n")
 IDS = {"eos_token_id": 248046, "semantic_start_token_id": 248099, "semantic_end_token_id": 252194,
        "audio_pad_token_id": 248076, "pad_token_id": 248044}
 AUDIO = {"decoder_type": "codebook_mtp_shared", "num_codebooks": 10, "vocab_size": 4096, "vq_backbone_codebooks": 1,
@@ -27,7 +40,7 @@ TEXT = {
     "num_attention_heads": 16, "num_key_value_heads": 2, "head_dim": 256,
     "linear_conv_kernel_dim": 4, "linear_num_key_heads": 16, "linear_num_value_heads": 32,
     "linear_key_head_dim": 128, "linear_value_head_dim": 128,
-    "num_experts_per_tok": 8, "moe_intermediate_size": 512,
+    "num_experts": 256, "num_experts_per_tok": 8, "moe_intermediate_size": 512,
     "shared_expert_intermediate_size": 512, "shared_expert_gate": True,
     "attn_output_gate": True, "rotary_interleaved": False, "use_qk_norm": True,
     "layernorm_zero_centered_gamma": True, "attention_bias": False, "hidden_act": "silu",
@@ -45,11 +58,8 @@ def _backbone(ck):
     c, tc = ck.config, ck.text
     _require(c, {"model_type": "fish_omni", "fish_schema_version": 1,
                  "speech_template_version": "reference-bracket-v1"}, "")
-    _require(c.get("quantization_config") or {}, {"quant_method": "modelopt", "quant_algo": "W4A16_NVFP4", "group_size": 16},
-             "quantization_config.")
+    _require(c.get("quantization_config") or {}, FP8, "quantization_config.")
     _require(tc, TEXT, "text_config.")
-    if tc.get("num_experts") not in EXPERT_COUNTS:
-        raise S.ConvertError("expected 192 or 256 routed experts")
     _require(c, IDS, "")
     _require(tc.get("rope_parameters") or {}, {"rope_type": "default", "partial_rotary_factor": 0.25,
                                               "rope_theta": 10000000}, "text_config.rope_parameters.")
@@ -67,18 +77,27 @@ def _backbone(ck):
     return adapted
 
 
+def _check_weights(ck):
+    """Fish's releases share their tensor names and configuration, so only the bytes of the weights tell them apart."""
+    digest = hashlib.sha256()
+    for key in ck.order:
+        if len(ck.t[key][3]) == 1:
+            digest.update(ck.raw(key))
+    if (found := digest.hexdigest()) != WEIGHTS_SHA256:
+        raise S.ConvertError(f"these are not the weights of fishaudio/drama-3 at revision {REVISION} (digest {found})")
+
+
 class DramaPlan(M.MoePlan):
     TEXT_TYPE = "fish_omni_text"
     GLOBALS = {k: v for k, v in Q.GLOBAL.items() if not k.startswith("mtp.")}
     QWEN_VISION = False
-    EXPERT_SOURCE = ("ModelOpt W4A16_NVFP4, E2M1 codes, UE4M3 group scales and FP32 weight_scale_2 "
-                     "preserved in gate, up, down order")
 
     def __init__(self, ck, head=None):
         ck = _backbone(ck)
         self._check_shapes(ck)
         self.audio = _tower_header(ck)
-        for name in ("NOTICE", "LICENSE", "codec.pth"):
+        _check_weights(ck)
+        for name in ("LICENSE", "codec.pth"):
             if not (ck.dir / name).is_file():
                 raise S.ConvertError(f"missing Drama 3 file {name}")
         with (ck.dir / "codec.pth").open("rb") as codec:
@@ -118,23 +137,20 @@ class DramaPlan(M.MoePlan):
             if key.startswith(TOWER):
                 continue
             if key not in shapes:
-                if ".mlp.experts." not in key or not key.endswith((".weight", ".weight_scale", ".weight_scale_2", ".input_scale")):
+                if ".mlp.experts." not in key or not key.endswith((".weight", ".weight_scale_inv")):
                     raise S.ConvertError(f"unexpected backbone tensor {key}")
-                if key.endswith(".input_scale"):
-                    ck.need(key, "F32", ())
                 count += 1
-            if math.prod(shape) * {"BF16": 2, "F32": 4, "F8_E4M3": 1, "U8": 1}.get(dtype, -1) != size:
+            if math.prod(shape) * {"BF16": 2, "F32": 4, "F8_E4M3": 1}.get(dtype, -1) != size:
                 raise S.ConvertError(f"{key}: invalid tensor byte count")
-        if count != tc["num_hidden_layers"] * tc["num_experts"] * 12:
-            raise S.ConvertError("expected three ModelOpt matrices and their scales per routed expert")
+        if count != tc["num_hidden_layers"] * tc["num_experts"] * 6:
+            raise S.ConvertError("expected three FP8 matrices and their scales per routed expert")
 
     def keys(self, ck):
         return [k for k in super().keys(ck) if not k.startswith(TOWER)]
 
     def _read_experts(self, ck, n_layers):
         self.bank = C.CheckpointExperts(ck)
-        if self.bank.source_form is not None:
-            raise S.ConvertError("expected packed NVFP4 experts")
+        self.EXPERT_SOURCE = "Fish Audio's E4M3 experts with 128 x 128 block scales, " + self.bank.repack_text()
 
     def _chunks(self, pool, layers):
         # The shared converter writes a 16-byte scale trailer. The qwen35moe
@@ -178,14 +194,12 @@ class DramaPlan(M.MoePlan):
                 yield self.ck.raw(key).tobytes()
 
         job.chunks("fish/tower.safetensors", chunks(), size)
-        for name in ("codec.pth", "config.json", "tokenizer.json"):
+        for name in ("codec.pth", "tokenizer.json"):
             job.file("fish/" + name, self.ck.dir / name)
-        job.file("license/LICENSE", self.ck.dir / "LICENSE")
-        job.bytes("license/NOTICE", (self.ck.dir / "NOTICE").read_bytes() + (
-            "\nBuilt with Fish Audio. Modified for Basalt: repacked NVFP4 experts, Q8_0 projections "
-            "and an FP8 output head. The codebook weights and codec are unchanged.\n"
-        ).encode())
         c = self.ck.config
+        job.bytes("fish/config.json", json.dumps(dict(c, quantization_config=NVFP4), indent=2).encode())
+        job.file("license/LICENSE", self.ck.dir / "LICENSE")
+        job.bytes("license/NOTICE", NOTICE.encode())
         meta["fish_omni"] = {"backbone_only": False, "num_codebooks": 10, **{k: c[k] for k in (
             "speech_template_version", "semantic_start_token_id", "semantic_end_token_id",
             "audio_pad_token_id", "eos_token_id")}}
@@ -248,6 +262,7 @@ def build(a, Job, fingerprint, die):
         dense = sum(t.expected_bytes() for t in plan.tensors.values()) + sum(s.nbytes for s in plan.row_scale.values())
         print(f"{a.name}: {plan.n_layers} qwen35moe layers, {len(plan.tensors)} tensors plus head scales, "
               f"{plan.n_expert * plan.n_layers} NVFP4 experts ({size} bytes). "
-              f"Backbone {(size + dense) / 2**30:.3f} GiB, codebooks {plan.audio[2] / 2**30:.3f} GiB, codec verified.")
+              f"Backbone {(size + dense) / 2**30:.3f} GiB, codebooks {plan.audio[2] / 2**30:.3f} GiB, "
+              "weights and codec verified.")
     except S.ConvertError as err:
         die(str(err))
