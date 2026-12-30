@@ -101,6 +101,7 @@ class Plan:
     RULES, GLOBALS = LAYER, GLOBAL      # the layer tensors (after `layers.N.`) and the global ones
     V_HEADS = S.GDN_V_HEADS             # the GDN value heads the checkpoint has
     DENSE = True                        # a dense FFN: the checkpoint has no experts
+    QWEN_VISION = True
 
     def keys(self, ck: C.Checkpoint):
         """The checkpoint tensors this plan maps, in order: the shards', then the drafter's in a file beside them."""
@@ -473,7 +474,8 @@ def nvfp4_scale_tiles(sc: np.ndarray) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ metadata
-def model_kv(ck: C.Checkpoint, name: str | None, arch: str = ARCH, split: str = C.QWEN35_HF_SPLIT) -> dict:
+def model_kv(ck: C.Checkpoint, name: str | None, arch: str = ARCH, split: str = C.QWEN35_HF_SPLIT,
+             qwen_vision: bool = True) -> dict:
     c, tc = ck.config, ck.text
     A = arch + "."
     d = ck.dir
@@ -526,12 +528,12 @@ def model_kv(ck: C.Checkpoint, name: str | None, arch: str = ARCH, split: str = 
         A + "attention.recurrent_layers": [k == "linear_attention" for k in kinds],
         A + "full_attention_interval": int(tc["full_attention_interval"]),
         A + "nextn_predict_layers": int(tc.get("mtp_num_hidden_layers", 0)),
-        A + "image_token_id": int(c["image_token_id"]),
-        A + "video_token_id": int(c["video_token_id"]),
-        A + "vision_start_token_id": int(c["vision_start_token_id"]),
         "general.file_type": 40,
         "general.quantization_version": 2,
     })
+    if qwen_vision:
+        for k in ("image_token_id", "video_token_id", "vision_start_token_id"):
+            kv[A + k] = int(c[k])
     kv.update(C.tokenizer_kv(ck, split=split))
     return kv
 
@@ -667,7 +669,8 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
         drafter = Drafter(a.drafter, ck) if getattr(a, "drafter", None) else None
         if drafter:
             kv.update(drafter.kv())
-        image_processor(ck)      # mmproj() reads it after the weights: refuse before anything is written
+        if plan.QWEN_VISION:
+            image_processor(ck)      # mmproj() reads it after the weights: refuse before anything is written
     except S.ConvertError as e:
         die(str(e))
     partial, w = S.stage_pack(out)
@@ -697,12 +700,13 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
                 names.append(n)
             offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
             job._report("gguf", w.entries[-1][2], time.time() - t)
-            mp = pathlib.Path(tmp) / "mmproj.gguf"
-            mmproj(ck, mp, name)
-            job.file("vision/mmproj", mp)
-            tv = pathlib.Path(tmp) / "text_vocab.gguf"
-            text_vocab(kv, tv)
-            job.file("vision/text_vocab", tv)
+            if plan.QWEN_VISION:
+                mp = pathlib.Path(tmp) / "mmproj.gguf"
+                mmproj(ck, mp, name)
+                job.file("vision/mmproj", mp)
+                tv = pathlib.Path(tmp) / "text_vocab.gguf"
+                text_vocab(kv, tv)
+                job.file("vision/text_vocab", tv)
             extra = plan.write_sections(job, w, pool)
             tens = {}
             every = dict(plan.tensors, **(drafter.tensors if drafter else {}))
@@ -723,8 +727,10 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
                 "tensors": tens,
                 "license": {"name": LICENSE.get(lic, lic)},
                 **extra,
-                "vision": {"projector": "qwen3vl_merger", "source": "the checkpoint's BF16 vision tower"},
-                "mtp": {"layers": int(ck.text.get("mtp_num_hidden_layers", 0)), "source": "the checkpoint's BF16 mtp.*, Q8_0"},
+                **({"vision": {"projector": "qwen3vl_merger", "source": "the checkpoint's BF16 vision tower"}}
+                   if plan.QWEN_VISION else {}),
+                **({"mtp": {"layers": int(ck.text["mtp_num_hidden_layers"]), "source": "the checkpoint's BF16 mtp.*, Q8_0"}}
+                   if ck.text.get("mtp_num_hidden_layers") else {}),
                 **({"dflash": {"source": pathlib.Path(a.drafter).name, "files": [source_entry(p) for p in drafter.files],
                                "form": "projections Q8_0 from BF16, norms and conv base kernels F32, selector BF16"}}
                    if drafter else {}),

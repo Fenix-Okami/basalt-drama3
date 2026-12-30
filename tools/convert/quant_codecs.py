@@ -73,7 +73,7 @@ def q8_0(x: np.ndarray) -> bytes:
     v_u = v.view(np.uint32)
     a_u = a.view(np.uint32)
     d_u = d_b.view(np.uint32)
-    zero, one, c127 = np.float32(0.0), np.float32(1.0), np.float32(127.0)
+    tiny, one, c127 = np.float32(2.0 ** -126), np.float32(1.0), np.float32(127.0)
     sign_mask = np.uint32(0x80000000)
     half_bits = np.uint32(0x3F000000)
     for i in range(0, nb, step):
@@ -87,7 +87,8 @@ def q8_0(x: np.ndarray) -> bytes:
         np.abs(bc, out=ac)
         auc.max(axis=1, out=du)
         d /= c127
-        nz = d > zero
+        # Subnormal float32 scales always store as zero in FP16. Their reciprocal can overflow.
+        nz = d >= tiny
         if nz.all():
             np.divide(one, d, out=inv)
         else:

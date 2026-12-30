@@ -69,6 +69,9 @@ class MoePlan(Q.Plan):
     RULES = MOE_RULES
     V_HEADS = 32
     DENSE = False
+    EXPERT_SOURCE = ("the checkpoint's BF16 mlp.experts.gate_up_proj (gate rows, then up) and down_proj, rounded once: per "
+                     "matrix the tensor scale amax / (6 x 448), per 16 values the UE4M3 scale of least squared error among "
+                     "half to four times amax / 6, E2M1 to nearest")
 
     def keys(self, ck):
         """Every language-model tensor but the fused experts, the next-token block's (in its own file) after the layers."""
@@ -85,17 +88,7 @@ class MoePlan(Q.Plan):
         n_layers = int(tc["num_hidden_layers"])
         for layer, prefix in [(l, f"{LAYER_PREFIX}{l}.") for l in range(n_layers)] + \
                 ([(n_layers, MTP_PREFIX)] if int(tc.get("mtp_num_hidden_layers", 0)) == 1 else []):
-            names = tuple(prefix + k for k in EXPERT_KEYS)
-            if names[0] not in ck.t and prefix + "mlp.experts.0.gate_proj.weight" in ck.t:   # the experts one by one
-                for e in range(self.n_expert):
-                    for k, shape in (("gate_proj", (self.ff, self.hidden)), ("up_proj", (self.ff, self.hidden)),
-                                     ("down_proj", (self.hidden, self.ff))):
-                        ck.need(f"{prefix}mlp.experts.{e}.{k}.weight", "BF16", shape)
-                self.experts[layer] = prefix
-                continue
-            ck.need(names[0], "BF16", (self.n_expert, 2 * self.ff, self.hidden))
-            ck.need(names[1], "BF16", (self.n_expert, self.hidden, self.ff))
-            self.experts[layer] = names
+            self.experts[layer] = self._layer_experts(ck, prefix)
         super().__init__(ck, head)
         if self.ff % 64 or self.hidden % 64:
             raise S.ConvertError("NVFP4 expert rows must be whole 64-value blocks")
@@ -105,9 +98,21 @@ class MoePlan(Q.Plan):
         self.pad = self.blob - raw
         self.n_layers = n_layers
 
+    def _layer_experts(self, ck, prefix):
+        names = tuple(prefix + k for k in EXPERT_KEYS)
+        if names[0] not in ck.t and prefix + "mlp.experts.0.gate_proj.weight" in ck.t:
+            for e in range(self.n_expert):
+                for k, shape in (("gate_proj", (self.ff, self.hidden)), ("up_proj", (self.ff, self.hidden)),
+                                 ("down_proj", (self.hidden, self.ff))):
+                    ck.need(f"{prefix}mlp.experts.{e}.{k}.weight", "BF16", shape)
+            return prefix
+        ck.need(names[0], "BF16", (self.n_expert, 2 * self.ff, self.hidden))
+        ck.need(names[1], "BF16", (self.n_expert, self.hidden, self.ff))
+        return names
+
     def make_kv(self, name):
         tc = self.ck.text
-        kv = Q.model_kv(self.ck, name, ARCH)
+        kv = Q.model_kv(self.ck, name, ARCH, qwen_vision=self.QWEN_VISION)
         A = ARCH + "."
         kv.pop(A + "feed_forward_length", None)
         kv.update({
@@ -158,9 +163,7 @@ class MoePlan(Q.Plan):
         return {"experts": {
             "format": "nvfp4", "count": self.n_expert, "used": int(self.ck.text["num_experts_per_tok"]), "ff": self.ff,
             "blob_bytes": self.blob, "layers": len(main), "mtp_layers": len(mtp),
-            "source": "the checkpoint's BF16 mlp.experts.gate_up_proj (gate rows, then up) and down_proj, rounded once: per "
-                      "matrix the tensor scale amax / (6 x 448), per 16 values the UE4M3 scale of least squared error among "
-                      "half to four times amax / 6, E2M1 to nearest"}}
+            "source": self.EXPERT_SOURCE}}
 
 
 def build(a, Job, fingerprint, die) -> None:
