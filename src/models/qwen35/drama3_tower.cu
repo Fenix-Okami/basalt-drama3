@@ -6,12 +6,12 @@
 #include "models/qwen35/drama3_tower.hpp"
 
 #include "basalt/kernels/bf16_bits.hpp"
+#include "basalt/throw.hpp"
 
 #include <cuda_fp16.h>
 
 #include <algorithm>
 #include <cstddef>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
 
@@ -353,7 +353,7 @@ __global__ void code_kernel(const float* logits, const float* noise, int* frame,
 }
 
 void check(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) throw std::runtime_error(std::string("Drama 3 codebook tower: ") + what + ": " + cudaGetErrorString(e));
+    if (e != cudaSuccess) throw_runtime("Drama 3 codebook tower: %s: %s", what, cudaGetErrorString(e));
 }
 
 struct Stream {
@@ -380,12 +380,12 @@ CodebookTower::CodebookTower(const Drama3TowerSpec& spec) {
     frame_.reset(static_cast<int32_t*>(p));
     const Stream stream;
     std::string err;
-    if (!graph_.begin(stream.s, err)) throw std::runtime_error(err);
+    if (!graph_.begin(stream.s, err)) throw_runtime("%s", err.c_str());
     record(spec, stream.s);
     const cudaError_t launched = cudaGetLastError();
     const bool ended = graph_.end(stream.s, err);
     check(launched, "launch");
-    if (!ended) throw std::runtime_error(err);
+    if (!ended) throw_runtime("%s", err.c_str());
 }
 
 void CodebookTower::record(const Drama3TowerSpec& spec, cudaStream_t stream) {
@@ -438,9 +438,9 @@ void CodebookTower::record(const Drama3TowerSpec& spec, cudaStream_t stream) {
 
 void CodebookTower::step(int32_t* frame, cudaStream_t stream) {
     std::string err;
-    if (!graph_.launch(stream, err)) throw std::runtime_error(err);
-    if (!graph_.wait_ms(60000)) throw std::runtime_error("the codebook tower did not finish");
-    if (frame_.get()[kStatus]) throw std::runtime_error("non-finite logits during audio decoding");
+    if (!graph_.launch(stream, err)) throw_runtime("%s", err.c_str());
+    if (!graph_.wait_ms(60000)) throw_runtime("the codebook tower did not finish");
+    if (frame_.get()[kStatus]) throw_runtime("non-finite logits during audio decoding");
     std::copy_n(frame_.get(), kFrame, frame);
 }
 
