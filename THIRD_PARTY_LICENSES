@@ -476,6 +476,15 @@ Licensed under the Apache License, Version 2.0, reproduced below.
    limitations under the License.
 
 ================================================================================
+drama-rs (https://github.com/apiplant/drama-rs), commit 3dd8d74dc23c5d361820dbf690a74ae44b9a13d2, Apache License 2.0
+Copyright 2026 Federico Rampazzo
+================================================================================
+
+The codebook tower's layer kernels in src/models/qwen35/drama3_tower.cu adapt kernels/drama.cu and the step order of
+src/engine.rs. The INT8 rounding in src/models/qwen35/drama3.py follows tools/convert.py.
+Licensed under the Apache License, Version 2.0, reproduced above.
+
+================================================================================
 ninfer (https://github.com/Neroued/ninfer), Apache License 2.0
 By Neroued and the ninfer contributors.
 ================================================================================

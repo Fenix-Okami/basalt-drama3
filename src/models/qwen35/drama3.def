@@ -9,3 +9,6 @@ EXPORTS
     drama3_step_cuda
     drama3_keep
     drama3_rewind
+    drama3_tower_open
+    drama3_tower_close
+    drama3_tower_step

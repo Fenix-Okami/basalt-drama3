@@ -189,12 +189,12 @@ ctest --test-dir build -C Release -R '^qwen35_drama3_' --no-tests=error --output
 
 The pack test checks the speech sections and geometry on the CPU. The native session test checks
 a known semantic prediction and agreement between token IDs, embeddings and cached steps on
-host and CUDA streams. The speech test checks recovery, CUDA graph sampling against eager
-Fish sampling, and both WAV headers and lengths across reuse.
+host and CUDA streams. The speech test checks recovery, Basalt's codebook decoder against
+Fish's with the same INT8 weights, and both WAV headers and lengths across reuse.
 Listen to the result or transcribe it separately to check the words.
 
 For recovery tests alone, leave `BASALT_DRAMA3_PACK` unset and use the Fish Python environment.
-The CUDA graph test will be skipped.
+The codebook decoder tests will be skipped.
 
 ```powershell
 & $py -B -m unittest discover -s tests/models/qwen35 -p drama3_reliability.py
@@ -228,8 +228,12 @@ The [native API](../../include/basalt/models/qwen35/drama3.h) adapts the
 Each prefill resets the 40-layer hybrid decoder. It returns normalized 2048-wide hidden rows
 and the last row's 4097 logits, ordered as EOS followed by semantic IDs 248099 through 252194.
 Each step takes one embedding with audio feedback. The [speech command](../../src/models/qwen35/drama3.py)
-uses Fish's tokenizer and PyTorch codebook decoder to produce that feedback. A separate CUDA
-graph replays the codebook decoder with a masked attention cache sized for the current
-sequence. Capture preserves the sampling state and replay checks the logits from every head.
-The command verifies the embedded codec digest, loads weights only and uses the installed
-Fish configuration to decode PCM.
+uses Fish's tokenizer and Basalt's codebook decoder to produce that feedback.
+
+The [codebook decoder](../../src/models/qwen35/drama3_tower.cu) draws the nine residual codes of a frame with 13
+layers, in one CUDA graph. Its layer kernels come from [drama-rs](https://github.com/apiplant/drama-rs). At load the
+command rounds the decoder's matrices from BF16 to INT8, with one FP16 scale for every 128 inputs, and keeps the 1024
+head rows that the codec has codes for. Fish's PyTorch code reads the prompt with the same weights and fills the same
+attention cache. The sampler follows Fish's reference rules, takes its noise from PyTorch's generator, so `--seed`
+applies, and checks the logits it draws from. The command verifies the embedded codec digest, loads weights only and
+uses the installed Fish configuration to decode PCM.

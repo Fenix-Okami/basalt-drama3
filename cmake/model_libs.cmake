@@ -553,7 +553,7 @@ add_library(model_qwen35 STATIC src/models/qwen35/adapter.cpp src/models/qwen35/
 target_include_directories(model_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
 target_link_libraries(model_qwen35 PUBLIC model tokenizer dense core ${_gpu_runtime_target})
 if(BASALT_BUILD_DRAMA3)
-  add_library(basalt-drama3 SHARED src/models/qwen35/drama3.cpp)
+  add_library(basalt-drama3 SHARED src/models/qwen35/drama3.cpp src/models/qwen35/drama3_tower.cu)
   target_link_libraries(basalt-drama3 PRIVATE model_qwen35 ${_gpu_runtime_target})
   target_include_directories(basalt-drama3 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   set_target_properties(basalt-drama3 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${BASALT_BIN_DIR}>"

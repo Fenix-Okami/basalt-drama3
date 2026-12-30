@@ -2,6 +2,7 @@
 import os
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -10,6 +11,8 @@ from unittest.mock import patch
 import soundfile
 import torch
 
+from fish_speech.models.text2semantic.fish_omni.layers import ZeroCenteredRMSNorm
+from fish_speech.models.text2semantic.fish_omni.tower import reference_candidates
 from src.models.qwen35 import drama3 as d
 
 
@@ -115,7 +118,7 @@ class RecoveryTest(unittest.TestCase):
 
     def test_batch_failure_writes_nothing(self):
         self.script = [(3, "eos", 1), (5, "length", 2), (0, "eos", 0)]
-        self.model.backbone.close = lambda: None
+        self.model.backbone.close = self.model.audio_decoder.close = lambda: None
         with TemporaryDirectory() as folder, patch.object(d, "ModelFile"), patch.object(d, "_settings", return_value=(None, None)), \
                 patch.object(d, "_open_model", return_value=self.model) as opened, patch.object(torch.cuda, "current_device", return_value=0):
             paths = [Path(folder) / s for s in ("a.wav", "b.wav")]
@@ -173,32 +176,96 @@ class VoiceTest(unittest.TestCase):
 
 
 @unittest.skipUnless(os.environ.get("BASALT_DRAMA3_PACK"), "needs a pack and a free GPU")
-class GraphTest(unittest.TestCase):
+class TowerTest(unittest.TestCase):
+    SETTINGS = dict(temperature=1.0, top_p=1.0, top_k=0, epsilon_cutoff=1e-3)
+
     @torch.inference_mode()
-    def test_reference_replay(self):
+    def setUp(self):
         pack = d.ModelFile(os.environ["BASALT_DRAMA3_PACK"])
-        cfg, _ = d._settings(pack)
-        device = torch.device("cuda", torch.cuda.current_device())
-        tower = d._tower(pack, cfg, device)
-        self.assertEqual(tower.reference_sampling, "argmax")
-        tower.setup_caches(128)
+        self.cfg, _ = d._settings(pack)
+        self.device = torch.device("cuda", torch.cuda.current_device())
+        self.tower = d._tower(pack, self.cfg, self.device)
+        self.tower.setup_caches(128)
+        self.addCleanup(self.tower.close)
         torch.manual_seed(37)
-        logits = torch.randn(1, cfg.text.vocab_size, device=device)
-        hidden = torch.randn(1, 2048, device=device, dtype=torch.bfloat16)
-        frames = torch.zeros(1, 11, device=device, dtype=torch.long)
-        settings = dict(temperature=1.0, top_p=1.0, top_k=0, epsilon_cutoff=1e-3)
-        # The first call captures. Later calls must consume the same draws and use fresh inputs.
-        for position in (16, 17, 18):
-            history = torch.full((position + 1,), cfg.eos_token_id, device=device)
-            args = (logits, hidden, torch.tensor([position], device=device), frames, history)
-            torch.manual_seed(position)
-            expected = d.FishOmniAudioDecoder.decode_step(tower, *args, **settings)
-            after = torch.cuda.get_rng_state()
-            torch.manual_seed(position)
-            actual = tower.decode_step(*args, **settings)
-            self.assertTrue(torch.equal(actual, expected))
-            self.assertTrue(torch.equal(torch.cuda.get_rng_state(), after))
-            self.assertTrue((actual[:, 2:] < d.RESIDUAL_CODEBOOK_SIZE).all())
-            hidden.neg_()
-            logits.neg_()
-        self.assertEqual(len(tower.graphs), 1)
+
+    def ids(self, scores):
+        return torch.where(scores == 0, self.cfg.eos_token_id, self.cfg.semantic_start_token_id + scores - 1)
+
+    @contextmanager
+    def fp32(self):
+        """Run Fish's code on the same INT8 weights with FP32 activations and a BF16 cache, as Basalt does."""
+        def weight(layer):
+            return (layer.codes.float().unflatten(-1, (-1, 128)) * layer.scales.float()[..., None]).flatten(-2)
+
+        def norm(layer, x):
+            x = x.float()
+            return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + layer.eps) * (1 + layer.weight.float())
+
+        layers = [x.transformer_layer.attention for x in (*self.tower.shared_layers, *self.tower.residual_layers)]
+        caches = [(x.k_cache, x.v_cache) for x in layers]
+        copy, bag = torch.Tensor.index_copy_, torch.nn.functional.embedding_bag
+        for x in layers:
+            x.k_cache, x.v_cache = x.k_cache.float(), x.v_cache.float()
+        with patch.object(d._Q8, "weight", property(weight)), patch.object(ZeroCenteredRMSNorm, "forward", norm), \
+                patch.object(torch.nn.functional, "embedding_bag", lambda x, w, mode: bag(x, w.float(), mode=mode)), \
+                patch.object(torch.Tensor, "index_copy_", lambda x, dim, at, y: copy(x, dim, at, y.bfloat16().float())):
+            yield
+        for x, (keys, values) in zip(layers, caches):
+            x.k_cache, x.v_cache = keys, values
+
+    @torch.inference_mode()
+    def test_frames_match_fish(self):
+        # With constant noise both samplers take the most probable code.
+        rows = 60
+        codes = torch.randint(0, d.RESIDUAL_CODEBOOK_SIZE, (rows, 10), device=self.device)
+        frames = torch.cat((self.cfg.semantic_start_token_id + codes[:, :1], codes), 1)
+        frames[::7, 0] = 100    # text rows
+        hidden = torch.randn(rows, 2048, device=self.device, dtype=torch.bfloat16)
+        positions = torch.arange(rows, device=self.device)
+        self.tower.prefill(hidden[:20], positions[:20], frames[:20], frames[1:21])
+        same = 0
+        with patch.object(torch.Tensor, "exponential_", lambda x: x.fill_(1)):
+            for i in range(20, rows):
+                scores = torch.randn(1, 4097, device=self.device)
+                logits = torch.empty(1, self.cfg.text.vocab_size, device=self.device)
+                logits[:, self.ids(torch.arange(4097, device=self.device))] = scores
+                rest = hidden[i:i + 1], positions[i:i + 1], frames[i:i + 1], frames[:i + 1, 0]
+                with self.fp32():
+                    expected = d.FishOmniAudioDecoder.decode_step(self.tower, logits, *rest, **self.SETTINGS)
+                same += torch.equal(self.tower.decode_step(scores, *rest, **self.SETTINGS), expected.cpu())
+        self.assertGreaterEqual(same, 39)   # rounding can order two close codes differently
+
+    @torch.inference_mode()
+    def test_reference_sampling(self):
+        position = torch.tensor([20], device=self.device)
+        frames = torch.zeros(1, 11, device=self.device, dtype=torch.long)
+        hidden = torch.randn(1, 2048, device=self.device, dtype=torch.bfloat16)
+        replaced = 0
+        for trial in range(200):
+            scores = torch.randn(1, 4097, device=self.device) * 3
+            values, order, kept = reference_candidates(scores, 1.0, 0, 1.0, 1e-3)
+            # Half of the trials have seen every likely token but the best one, EOS among them.
+            history = torch.full((21,), 7, device=self.device)
+            if trial % 2:
+                scores[0, 0] = values[0, 1]
+                values, order, kept = reference_candidates(scores, 1.0, 0, 1.0, 1e-3)
+                history[-16:] = self.ids(order[0, 1:17])
+            frame = self.tower.decode_step(scores, hidden, position, frames, history, **self.SETTINGS)
+            keys = (values - self.tower.noise[order].log()).masked_fill(~kept, -torch.inf)
+            expected = self.ids(order[0, keys.argmax()])
+            if (history[-16:] == expected).any():
+                expected, replaced = self.ids(order[0, 0]), replaced + 1
+            self.assertEqual(int(frame[0, 0]), int(expected))
+            self.assertTrue(((frame[0, 1:] >= 0) & (frame[0, 1:] < d.RESIDUAL_CODEBOOK_SIZE * 4)).all())
+            self.assertTrue((frame[0, 2:] < d.RESIDUAL_CODEBOOK_SIZE).all())
+        self.assertGreater(replaced, 10)
+
+    @torch.inference_mode()
+    def test_rejects_non_finite_scores(self):
+        scores = torch.zeros(1, 4097, device=self.device)
+        scores[0, 9] = torch.nan
+        frames = torch.zeros(1, 11, device=self.device, dtype=torch.long)
+        with self.assertRaisesRegex(RuntimeError, "non-finite"):
+            self.tower.decode_step(scores, torch.ones(1, 2048, device=self.device), torch.tensor([0], device=self.device),
+                                   frames, frames[:, 0], **self.SETTINGS)
