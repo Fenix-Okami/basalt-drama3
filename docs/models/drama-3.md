@@ -120,8 +120,8 @@ What each part computes in: [precision](../precision/drama-3.md).
 
 - **RAM:** all experts, 16.9 GiB, page-locked, plus the Python runtime.
 - **VRAM:** the other weights, the codebook decoder and the codec come first. The rest holds copies of each layer's most used experts,
-  the same number for every layer: 101 of 256 on the 16 GB card with 14.7 GiB free at the start. One more a layer takes 68 MiB. The
-  start logs the number.
+  the same number for every layer: on the 16 GB card with 14.7 GiB free at the start, 99 of 256 for a Python session and 105 for
+  the command with short texts. One more a layer takes 68 MiB. The start logs the number.
 - **Missing experts:** one that is used often enough is copied over PCIe in place of the least used copy. The processor computes the
   others from RAM, on all its cores. Uses count half as much after 100 rows (32 with `--no-cpu-experts`), so the copies follow the text,
   voice and language. Prompt rows run on the GPU alone, up to 512 together.
@@ -155,6 +155,20 @@ experts a layer in VRAM. One open Python session for each half of a column, in t
   that later takes 2 s, as the CUDA graphs are recorded then.
 - **The processor's share depends on the text and the machine.** Over 30 takes of six short English sentences it gained almost nothing,
   76.4 against 75.7 frames/s. It needs a processor that reads RAM faster than the GPU does over PCIe.
+
+### Several texts at once
+
+The command with 16 texts of 8 to 13 s each, about 3 minutes of speech, on the same computer with the processor's share. One run for
+each row, from the first prompt to the last piece of sound, without loading the model:
+
+| `--batch` | All texts together | One text while it is spoken | Experts a layer in VRAM |
+| ---: | ---: | ---: | ---: |
+| 1 | 3.5x real time | 4.0x | 105 |
+| 2 | 4.7x | 2.6x | 104 |
+| 4 | 5.6x | 1.5x | 100 |
+| 8 | 5.9x | 0.8x | 92 |
+
+With 8 texts, each one takes longer to make than to hear. The gain needs enough texts to keep the batch full.
 
 ## Limits
 
