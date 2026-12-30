@@ -1,5 +1,6 @@
 # Generate two independent clips with one set of weights and check the PCM headers and frame counts.
-# Then speak twice in the first clip's voice, on the GPU alone. The second take starts from the kept voice and must match.
+# Then speak three times in the first clip's voice, two at once, on the GPU alone. The last take starts from the kept voice.
+# All must match.
 if("$ENV{BASALT_DRAMA3_PACK}" STREQUAL "" OR "$ENV{BASALT_DRAMA3_PYTHON}" STREQUAL "")
   message("SKIP Drama 3 speech test needs BASALT_DRAMA3_PACK and BASALT_DRAMA3_PYTHON")
   return()
@@ -38,16 +39,18 @@ endforeach()
 message("${reply}")
 
 execute_process(COMMAND "$ENV{BASALT_DRAMA3_PYTHON}" -B -m src.models.qwen35.drama3
-                --model "$ENV{BASALT_DRAMA3_PACK}" --seed 42 --no-cpu-experts --voice "${base}-1.wav" --voice-text "${sentence}"
+                --model "$ENV{BASALT_DRAMA3_PACK}" --seed 42 --no-cpu-experts --batch 2 --voice "${base}-1.wav" --voice-text "${sentence}"
                 --text "Good night." --out "${base}-3.wav" --text "Good night." --out "${base}-4.wav"
+                --text "Good night." --out "${base}-5.wav"
                 WORKING_DIRECTORY "${ROOT}" OUTPUT_VARIABLE reply ERROR_VARIABLE log RESULT_VARIABLE status)
 if(NOT status STREQUAL "0")
   message(FATAL_ERROR "Drama 3 speech with a voice failed with status ${status}\n${reply}\n${log}")
 endif()
 file(SHA256 "${base}-3.wav" fresh)
-file(SHA256 "${base}-4.wav" kept)
-if(NOT fresh STREQUAL kept)
-  message(FATAL_ERROR "A take from the kept voice differs from the first one\n${reply}")
+file(SHA256 "${base}-4.wav" beside)
+file(SHA256 "${base}-5.wav" kept)
+if(NOT fresh STREQUAL beside OR NOT fresh STREQUAL kept)
+  message(FATAL_ERROR "The takes with one voice and seed differ\n${reply}")
 endif()
-file(REMOVE "${base}-1.wav" "${base}-2.wav" "${base}-3.wav" "${base}-4.wav")
+file(REMOVE "${base}-1.wav" "${base}-2.wav" "${base}-3.wav" "${base}-4.wav" "${base}-5.wav")
 message("${reply}")

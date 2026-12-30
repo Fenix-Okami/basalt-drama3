@@ -146,15 +146,19 @@ bool forward_window(Model& m, SessionState& st, const int32_t* tokens, int T, in
     return launch_window(m, st, tokens, T, pos, pos3, err, tree);
 }
 
-model::Result Session::prepare_features(bool share) {
-    if (m_.o.sessions != 1 || m_.split || drafter_ || block_ || m_.wd.head.type != kTypeF8 || !m_.wd.head.row_scales)
+model::Result Session::prepare_features(bool share, Session* beside) {
+    if (m_.split || drafter_ || block_ || m_.wd.head.type != kTypeF8 || !m_.wd.head.row_scales)
         return fail("feature rows require a dedicated single-card decoder with an FP8 head");
     if (auto r = prepare(); !r.ok()) return r;
+    if (beside) {
+        host_experts_ = beside->host_experts_;
+        return {};
+    }
     // Layers that keep their most used experts on the card start with their first ones there.
     const size_t E = (size_t) g_.moe_experts, blob = kernels::moe::blob_bytes(g_.n_embd, g_.moe_ff);
     if (share && std::any_of(m_.wd.layers.begin(), m_.wd.layers.end(), [](const Layer& L) { return L.n_slots > 0; })) {
         std::string err;
-        if (!(host_experts_ = HostExperts::make(g_, err))) return fail(err);
+        if (!(host_experts_ = HostExperts::make(g_, m_.o.sessions, err))) return fail(err);
         m_.wmoe.host = host_experts_->share();
     }
     std::vector<unsigned long long> at(E);

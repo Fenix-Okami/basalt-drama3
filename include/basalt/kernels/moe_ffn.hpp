@@ -81,23 +81,24 @@ void load_experts(const int32_t* idx, int rows, int used, int pass, int most, bo
 struct HostBell {
     const uint8_t* home = nullptr;               // the experts' (KeptExperts::home)
     uint32_t ring = 0;
-    uint32_t apart[13] = {};                     // the card's words and the host's on their own cache lines
+    uint32_t pairs = 0;                          // of the hand-off
+    uint32_t apart[12] = {};                     // the card's words and the host's on their own cache lines
     uint32_t done = 0;
     uint32_t abort = 0;                          // not 0: the card waits for no answer
 };
-/// One row's experts that the host computes. All but `rings` lie in mapped memory at one address for the host and the card.
+/// The rows' experts that the host computes. All but `rings` lie in mapped memory at one address for the host and the card.
 struct HostShare {
     HostBell* bell = nullptr;
-    float* x = nullptr;                          // [hidden]: the row
+    float* x = nullptr;                          // [rows][hidden]
     int32_t* experts = nullptr;                  // [pairs]: a pair's expert, -1 when the card computes it
     float* y = nullptr;                          // [pairs][hidden]: the host's outputs
     uint32_t* rings = nullptr;                   // device [1]: the last ring
 };
 constexpr int kShareRows = 100;       // keep_experts' half-life where the host takes a share
 constexpr float kShareGain = 1.0f;    // by how much a copied expert's score exceeds the one it replaces
-/// keep_experts for one row x [hidden], where only the experts whose score is worth a slot are copied. The host computes the
+/// keep_experts for rows x of `values` values in all, where only the experts whose score is worth a slot are copied. The host computes the
 /// others, whose address is 0 as that of every expert without a copy (moe_plan leaves them out).
-void share_experts(const int32_t* idx, int pairs, const float* x, int hidden, const KeptExperts& k, const ExpertCopies& c,
+void share_experts(const int32_t* idx, int pairs, const float* x, int values, const KeptExperts& k, const ExpertCopies& c,
                    const HostShare& h, void* stream);
 /// Waits for the host's outputs of the last share_experts and writes them to their pairs' rows of y [pairs][hidden].
 void take_shared(const int32_t* idx, int pairs, const unsigned long long* blobs, const HostShare& h, float* y, int hidden, void* stream);

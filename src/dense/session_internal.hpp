@@ -172,8 +172,12 @@ public:
     Result copy_logits(int row, float* out) override;
     /// Dedicate the session to one-row feature windows. `share`: the CPU computes the experts that aren't worth a copy
     /// where layers keep their most used ones on the card (Layer::expert_slots).
-    Result prepare_features(bool share = false);
+    /// `beside`: another session of the model that is prepared, whose experts this one uses.
+    Result prepare_features(bool share = false, Session* beside = nullptr);
     Result features(const FeatureRows& rows);
+    /// One row for each of lines[0 .. rows.count), distinct sessions of a model, line k's at position pos[k]: rows of
+    /// device embeddings, hidden states and logits (both slices of a line side by side).
+    static Result feature_lines(Session* const* lines, const int64_t* pos, const FeatureRows& rows);
     /// The recurrent state after the first `pos` feature rows, the last ones read. Their KV cells stay in place.
     Result keep_features(int64_t pos, std::vector<uint8_t>& state);
     /// Back to a kept state. Its rows' KV cells must still be the ones it was kept with.
@@ -246,7 +250,7 @@ private:
     size_t d_hist_cap_ = 0;
     std::vector<int> lp_scratch_;
     std::vector<std::unique_ptr<void, DevFree>> owned_;
-    std::unique_ptr<HostExperts> host_experts_;
+    std::shared_ptr<HostExperts> host_experts_;
 };
 
 }  // namespace basalt::dense

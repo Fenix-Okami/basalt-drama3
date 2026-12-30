@@ -239,6 +239,12 @@ uint64_t session_bytes(const Geometry& g, int64_t max_context, bool mtp, int kv,
     return b + drafter + (uint64_t) kWindow * g.n_vocab * 4;
 }
 
+uint64_t feature_session_spared(const Geometry& g, const Options& o) {
+    if (!o.feature_rows) return 0;
+    const uint64_t state = (uint64_t) g.gdn_state * g.gdn_v_heads * g.gdn_state + (uint64_t) g.conv_channels() * 3;
+    return ((uint64_t) (kWindow - 1) * g.n_vocab + (o.sessions > 1 ? g.gdn_layers() * state : 0)) * 4;
+}
+
 uint64_t block_session_bytes(const Geometry& g, const BlockDrafter& bd) {
     if (!bd.present) return 0;
     return bd.layers.size() * 2 * (uint64_t) (bd.window + 256) * bd.n_kv * bd.head_dim * 2 + (uint64_t) kWindow * (g.n_embd * 4 + 16) +
@@ -530,7 +536,7 @@ uint64_t position_bytes(const Geometry& g, const Options& o) {
 uint64_t pool_spare_bytes(const Options& o) { return o.vision ? (3ull << 29) : (1ull << 30); }
 
 uint64_t start_scratch_bytes(const Geometry& g, const Options& o, const BlockDrafter& bd) {
-    const int rows = window_rows(o.sessions);
+    const int rows = window_rows(o.feature_rows ? 1 : o.sessions);
     // one allocation each (the arenas and the cell buffers), as the start makes them
     const auto one = [](uint64_t bytes) { return core::cuda_malloc_bytes(bytes); };
     if (o.feature_rows)
@@ -643,7 +649,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     m->g = g;
     m->w = w;
     m->o = o;
-    m->rows = window_rows(o.sessions);
+    m->rows = window_rows(o.feature_rows ? 1 : o.sessions);
     m->batch.set_slots(o.sessions);
     if (const std::string e = g.check(); !e.empty()) {
         err = o.arch + ": " + e;

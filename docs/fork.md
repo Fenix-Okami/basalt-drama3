@@ -22,7 +22,7 @@ git diff 0ef033aee origin/full-history --stat
 | Library `basalt-drama3`: C interface to the backbone and the codebook decoder | [drama3.h](../include/basalt/models/qwen35/drama3.h), `src/models/qwen35/drama3.cpp`, `drama3_tower.cu` |
 | Converter for Fish's release | [checkpoint_drama3.py](../tools/convert/checkpoint_drama3.py) |
 | Rows of embeddings in, hidden rows and scores out, for a model that is not a chat model | `src/dense/forward_features.cpp` |
-| The processor's share of a row's missing experts | `src/dense/host_experts.cpp` |
+| The processor's share of the missing experts | `src/dense/host_experts.cpp` |
 | Tests | `tests/models/qwen35/drama3_*`, `tools/convert/test_checkpoint_drama3.py`, cases in the `qwen35moe` and kernel parity tests |
 
 The library is built only with `-DBASALT_BUILD_DRAMA3=ON`, off by default.

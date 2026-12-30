@@ -72,11 +72,15 @@ void check_cuda_io(int device, void* stream, const float* rows, float* hidden, f
 
 struct Drama3Session {
     basalt::model::Started started;
-    basalt::dense::Session* decoder = nullptr;
-    int device = 0, context = 0, pos = 0;
+    struct Line {
+        basalt::dense::Session* decoder = nullptr;
+        int pos = 0;
+        int kept = 0;   // the position of `state`, 0 without one
+        std::vector<uint8_t> state;
+    };
+    std::vector<Line> lines;
+    int line = 0, device = 0, context = 0;
     uint64_t rows = 0;
-    int kept = 0;   // the position of `state`, 0 without one
-    std::vector<uint8_t> state;
 };
 
 struct Drama3Tower {
@@ -86,11 +90,12 @@ struct Drama3Tower {
 
 extern "C" const char* drama3_error(void) { return last_error; }
 
-extern "C" Drama3Session* drama3_open(const char* pack, int context, int device, int cpu_experts) {
+extern "C" Drama3Session* drama3_open(const char* pack, int context, int lines, int device, int cpu_experts) {
     using namespace basalt;
     Drama3Session* result = nullptr;
     checked([&] {
-        require(pack && *pack && context > 0 && device >= 0, "expected a pack path, positive context and CUDA ordinal");
+        require(pack && *pack && context > 0 && device >= 0 && lines > 0 && lines <= 8,
+                "expected a pack path, positive context, CUDA ordinal and 1 to 8 lines");
         core::ModelFile f;
         std::string err;
         if (!f.open(pack, err) || !f.load_meta(err) || !f.register_gguf_view(err)) throw std::runtime_error(err);
@@ -123,14 +128,19 @@ extern "C" Drama3Session* drama3_open(const char* pack, int context, int device,
         model::LoadRequest req;
         req.paths = {pack};
         req.max_context = context;
+        req.sessions = lines;
         req.kv = "fp16";
         req.kv_resident = context;  // one fixed cache, no prompt-chunk workspace
         req.feature_rows = true;
         req.head_first = kFirst;
         check(adapter->start(req, session->started));
-        session->decoder = dynamic_cast<dense::Session*>(session->started.sessions.at(0).get());
-        require(session->decoder != nullptr, "expected a single dense decoder");
-        check(session->decoder->prepare_features(cpu_experts != 0));
+        for (const auto& s : session->started.sessions) {
+            auto* decoder = dynamic_cast<dense::Session*>(s.get());
+            require(decoder != nullptr, "expected a dense decoder");
+            check(decoder->prepare_features(cpu_experts != 0, session->lines.empty() ? nullptr : session->lines[0].decoder));
+            session->lines.push_back({decoder});
+        }
+        require((int) session->lines.size() == lines, "no room for the lines");
         result = session.release();
     });
     return result;
@@ -141,7 +151,8 @@ int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool
             bool device = false, void* stream = nullptr) {
     return checked([&] {
         require(h && (ids || rows) && n > 0 && hidden && scores, "missing session, input rows or output buffers");
-        const int pos = reset ? 0 : h->pos;
+        auto& line = h->lines[(size_t) h->line];
+        const int pos = reset ? 0 : line.pos;
         require(reset || pos > 0, "prefill before the first step");
         require(n <= h->context - pos, "sequence exceeds the context");
         const basalt::core::OnDevice on(h->device);
@@ -158,14 +169,14 @@ int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool
         batch.logits[1] = {kStart - kFirst, kCodes, scores + 1};
         batch.device = device;
         batch.stream = stream;
-        h->pos = 0;  // a failed forward requires a fresh prefill or a rewind
-        if (reset) h->kept = 0;
-        check(h->decoder->features(batch));
+        line.pos = 0;  // a failed forward requires a fresh prefill or a rewind
+        if (reset) line.kept = 0;
+        check(line.decoder->features(batch));
         if (!device) {
             require(finite_rows(hidden, (size_t) n * kHidden), "non-finite backbone hidden row");
             require(finite_rows(scores, kCodes + 1), "non-finite backbone scores");
         }
-        h->pos = pos + n;
+        line.pos = pos + n;
         h->rows += (uint64_t) n;
     });
 }
@@ -189,46 +200,84 @@ extern "C" int drama3_step_cuda(Drama3Session* h, const float* rows, int n, floa
 }
 extern "C" int drama3_keep(Drama3Session* h) {
     return checked([&] {
-        require(h && h->pos > 0, "prefill before keeping the state");
+        require(h && h->lines[(size_t) h->line].pos > 0, "prefill before keeping the state");
         const basalt::core::OnDevice on(h->device);
-        h->kept = 0;
-        check(h->decoder->keep_features(h->pos, h->state));
-        h->kept = h->pos;
+        auto& line = h->lines[(size_t) h->line];
+        line.kept = 0;
+        check(line.decoder->keep_features(line.pos, line.state));
+        line.kept = line.pos;
     });
 }
 extern "C" int drama3_rewind(Drama3Session* h) {
     return checked([&] {
-        require(h && h->kept > 0, "no kept state");
+        require(h && h->lines[(size_t) h->line].kept > 0, "no kept state");
         const basalt::core::OnDevice on(h->device);
-        h->pos = 0;
-        check(h->decoder->rewind_features(h->state));
-        h->pos = h->kept;
+        auto& line = h->lines[(size_t) h->line];
+        line.pos = 0;
+        check(line.decoder->rewind_features(line.state));
+        line.pos = line.kept;
+    });
+}
+extern "C" int drama3_select(Drama3Session* h, int line) {
+    return checked([&] {
+        require(h && line >= 0 && line < (int) h->lines.size(), "no such line");
+        h->line = line;
+    });
+}
+extern "C" int drama3_step_lines_cuda(Drama3Session* h, const int32_t* lines, int n, const float* rows, float* hidden,
+                                      float* scores, void* stream) {
+    return checked([&] {
+        require(h && lines && rows && hidden && scores && n > 0 && n <= (int) h->lines.size(), "missing session, lines or buffers");
+        const basalt::core::OnDevice on(h->device);
+        check_device(h->device);
+        check_cuda_io(h->device, stream, rows, hidden, scores);
+        std::vector<basalt::dense::Session*> decoders;
+        std::vector<int64_t> pos;
+        for (int k = 0; k < n; ++k) {
+            require(lines[k] >= 0 && lines[k] < (int) h->lines.size() && std::count(lines, lines + n, lines[k]) == 1, "expected distinct lines");
+            const auto& line = h->lines[(size_t) lines[k]];
+            require(line.pos > 0 && line.pos < h->context, "prefill before the first step, within the context");
+            decoders.push_back(line.decoder);
+            pos.push_back(line.pos);
+        }
+        basalt::dense::FeatureRows batch;
+        batch.count = n;
+        batch.embeddings = rows;
+        batch.hidden = hidden;
+        batch.logits[0] = {kEos - kFirst, 1, scores};
+        batch.logits[1] = {kStart - kFirst, kCodes, scores + 1};
+        batch.device = true;
+        batch.stream = stream;
+        for (int k = 0; k < n; ++k) h->lines[(size_t) lines[k]].pos = 0;
+        check(basalt::dense::Session::feature_lines(decoders.data(), pos.data(), batch));
+        for (int k = 0; k < n; ++k) h->lines[(size_t) lines[k]].pos = (int) pos[(size_t) k] + 1;
+        h->rows += (uint64_t) n;
     });
 }
 extern "C" void drama3_close(Drama3Session* h) {
     if (!h) return;
     const basalt::core::OnDevice on(h->device);
     uint64_t copied = 0, computed = 0;
-    if (h->rows > 0 && h->decoder->expert_use(copied, computed).ok())
+    if (h->rows > 0 && h->lines[0].decoder->expert_use(copied, computed).ok())
         basalt::log::info("basalt drama3", "%llu rows, %.1f experts a row copied from RAM to the card, %.1f computed by the CPU",
                           (unsigned long long) h->rows, (double) copied / (double) h->rows, (double) computed / (double) h->rows);
     delete h;
 }
-extern "C" Drama3Tower* drama3_tower_open(const Drama3TowerSpec* spec, int device) {
+extern "C" Drama3Tower* drama3_tower_open(const Drama3TowerSpec* spec, int lines, int device) {
     Drama3Tower* result = nullptr;
     checked([&] {
         require(spec && spec->capacity > 0 && device >= 0, "expected a tower, positive capacity and CUDA ordinal");
         const basalt::core::OnDevice on(device);
         check_device(device);
-        result = new Drama3Tower{device, basalt::models::qwen35::CodebookTower(*spec)};
+        result = new Drama3Tower{device, basalt::models::qwen35::CodebookTower(*spec, lines)};
     });
     return result;
 }
-extern "C" int drama3_tower_step(Drama3Tower* h, int32_t* frame, void* stream) {
+extern "C" int drama3_tower_step(Drama3Tower* h, int n, int32_t* frames, void* stream) {
     return checked([&] {
-        require(h && frame, "missing tower or frame");
+        require(h && frames, "missing tower or frames");
         const basalt::core::OnDevice on(h->device);
-        h->tower.step(frame, static_cast<cudaStream_t>(stream));
+        h->tower.step(n, frames, static_cast<cudaStream_t>(stream));
     });
 }
 extern "C" void drama3_tower_close(Drama3Tower* h) {

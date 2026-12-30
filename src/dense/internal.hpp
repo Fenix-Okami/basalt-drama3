@@ -363,7 +363,8 @@ struct BatchSeg {
 };
 model::GraphLru<core::CapturedGraph>::Key batch_graph_key(const Model& m, const BatchSeg* segs, int S);
 void stage_batch(Model& m, const BatchSeg* segs, int S, const int32_t* tokens, const int32_t* pos3);
-void batch_body(Model& m, const BatchSeg* segs, int S);
+/// `features`: the rows' embeddings are in Model::ws.x, and the window ends with their normed rows in xq and xn, without the head.
+void batch_body(Model& m, const BatchSeg* segs, int S, bool features = false);
 bool forward_batch(Model& m, const BatchSeg* segs, int S, const int32_t* tokens, const int32_t* pos3, std::string& err);
 /// Runs a prompt chunk; rows are token embeddings, or `rows` (fp32 [T][n_embd]) when given.  `pos3` [T][3].
 /// `paced`: decode windows run beside it (PrefillRequest::beside): its layers go out a few at a time, at most two slices in

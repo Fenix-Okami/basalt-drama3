@@ -400,15 +400,15 @@ static inline void moe_apply(Model& m, const Layer& L, uint16_t* resid, const fl
             if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
             kernels::moe::combine_f16(resid + (size_t) t0 * H, d.dst_f16, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
         } else {
-            const bool shares = L.n_slots > 0 && ms.host.bell;   // the CPU takes a share of a lone row's experts
+            const bool shares = L.n_slots > 0 && ms.host.bell;   // the CPU takes a share of the experts
             const kernels::moe::KeptExperts kept{L.experts, ex.blob, E, L.expert_blobs, L.expert_scores};
-            if (shares) kernels::moe::share_experts(ms.idx, K, x, H, kept, ms.copies, ms.host, s);
+            if (shares) kernels::moe::share_experts(ms.idx, n * K, x, n * H, kept, ms.copies, ms.host, s);
             else if (L.n_slots > 0) kernels::moe::keep_experts(ms.idx, n * K, kept, ms.copies, s);
             kernels::moe_plan(ms.idx, n, K, E, L.expert_blobs, ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, s);
             const kernels::moe::TilePlan tp{ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, n * K};
             kernels::moe::gate_up_tile(ex, tp, x, n, ms.xh, ms.h16, s);
             kernels::moe::down_tile(ex, tp, ms.h16, ms.y, s);
-            if (shares) kernels::moe::take_shared(ms.idx, K, L.expert_blobs, ms.host, ms.y, H, s);
+            if (shares) kernels::moe::take_shared(ms.idx, n * K, L.expert_blobs, ms.host, ms.y, H, s);
             if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
             kernels::moe::combine(resid + (size_t) t0 * H, ms.y, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
         }

@@ -131,4 +131,58 @@ bool forward_features(Model& m, SessionState& st, const FeatureRows& rows, int a
     return cuda_ok("dense feature rows", err);
 }
 
+model::Result Session::feature_lines(Session* const* lines, const int64_t* pos, const FeatureRows& rows) {
+    Session& lead = *lines[0];
+    Model& m = lead.m_;
+    const int n = rows.count;
+    if (n < 1 || n > m.rows || !rows.embeddings || !rows.hidden || !rows.device) return fail("invalid feature lines");
+    const cudaStream_t s = lead.st_.stream, caller = static_cast<cudaStream_t>(rows.stream);
+    if (cudaEventRecord(m.pre_in, caller) != cudaSuccess) return fail("could not wait for feature inputs");
+    if (lead.host_experts_) lead.host_experts_->wake();
+    std::vector<BatchSeg> segs;
+    std::vector<int32_t> pos3;
+    for (int k = 0; k < n; ++k) {
+        Session& se = *lines[k];
+        if (&se.m_ != &m || pos[k] < 1 || pos[k] >= m.o.max_context) return fail("invalid feature line");
+        cudaStreamWaitEvent(se.st_.stream, m.pre_in, 0);   // the line's last rows may have run on another line's stream
+        if (auto r = se.kv_back(pos[k] + 1); !r.ok()) return r;
+        if (auto r = se.settle(pos[k], true); !r.ok()) return r;
+        if (!se.join_commit()) return fail("could not finish the last feature row");
+        segs.push_back({&se.st_, 1, pos[k]});
+        pos3.insert(pos3.end(), 3, (int32_t) pos[k]);
+    }
+    const size_t H = (size_t) m.g.n_embd;
+    std::string err;
+    stage_batch(m, segs.data(), n, nullptr, pos3.data());
+    kernels::to_bf16(rows.embeddings, m.ws.x, (int64_t) (n * H), s);
+    auto key = batch_graph_key(m, segs.data(), n);
+    key.push_back((uint64_t) n);
+    core::CapturedGraph* graph = m.batch.graphs.find(key);
+    if (!graph) {
+        core::CapturedGraph g;
+        if (!g.begin(s, err)) return fail(err);
+        batch_body(m, segs.data(), n, true);
+        if (!g.end(s, err)) return fail(err);
+        graph = &m.batch.graphs.insert(std::move(key), std::move(g));
+    }
+    if (!graph->launch(s, err)) return fail(err);
+    cudaMemcpyAsync(rows.hidden, m.ws.xn, n * H * sizeof(float), cudaMemcpyDeviceToDevice, s);
+    prod(m, m.wd.head, m.ws.xq, m.ws.hl, n, s);
+    const size_t width = (size_t) m.wd.head.rows * sizeof(float), out = (size_t) (rows.logits[0].count + rows.logits[1].count) * sizeof(float);
+    for (const auto& r : rows.logits)
+        if (r.count) cudaMemcpy2DAsync(r.dest, out, m.ws.hl + r.first, width, r.count * sizeof(float), n, cudaMemcpyDeviceToDevice, s);
+    if (cudaEventRecord(m.pre_out, s) != cudaSuccess || cudaStreamWaitEvent(caller, m.pre_out, 0) != cudaSuccess)
+        return fail("could not signal feature outputs");
+    // The rows go into the lines' states now: other lines' windows and prompts use the same scratch.
+    for (int k = 0; k < n; ++k) {
+        Session& se = *lines[k];
+        cudaStreamWaitEvent(se.st_.stream, m.pre_out, 0);
+        se.pend_pos_ = pos[k];
+        se.pend_T_ = 1;
+        if (auto r = se.settle(pos[k] + 1, true); !r.ok()) return r;
+    }
+    if (!cuda_ok("dense feature lines", err)) return fail(err);
+    return {};
+}
+
 }  // namespace basalt::dense
