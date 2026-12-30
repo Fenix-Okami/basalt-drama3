@@ -3,6 +3,7 @@
 // layer's real experts with the same routing, and a double-precision host reference.  Usage:
 //   qwen35_moe_parity_test PACK.basalt [rows]     (skipped, exit 77, without a pack)
 #include "basalt/core/model_file.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
@@ -98,6 +99,48 @@ int main(int argc, char** argv) {
         moe::gate_up_tile(ex, tp, dx, N, dxh, dhw, nullptr);
         moe::down_tile(ex, tp, dhw, dy_old, nullptr);
         CK(cudaDeviceSynchronize());
+    }
+
+    // Stream one row's selected host blobs into the same K device slots, in router order.
+    // Every pair must match the grouped W4A16 result from the fully resident layer.
+    {
+        uint8_t *mapped, *slots;
+        CK(cudaHostRegister(host.data(), layer, cudaHostRegisterMapped));
+        CK(cudaHostGetDevicePointer((void**) &mapped, host.data(), 0));
+        CK(cudaMalloc(&slots, K * blob));
+        std::vector<unsigned long long> ptr(K);
+        for (int i = 0; i < K; ++i) ptr[i] = (uintptr_t) (slots + i * blob);
+        CK(cudaMemcpy(dptr, ptr.data(), K * sizeof(*dptr), cudaMemcpyHostToDevice));
+        mmq::iota(dstart, K + 1, nullptr);
+        CK(cudaMemset(dtok, 0, K * sizeof(*dtok)));
+        const moe::TilePlan tp{dptr, dstart, dstart + K, dstart, dtok, K};
+        const moe::Experts staged{slots, blob, K, H, F};
+        cudaEvent_t begin, end;
+        CK(cudaEventCreate(&begin));
+        CK(cudaEventCreate(&end));
+        CK(cudaEventRecord(begin));
+        for (int t = 0; t < N; ++t) {
+            basalt::kernels::gather_rows(mapped, blob, didx + (size_t) t * K, K, slots, nullptr);
+            moe::gate_up_tile(staged, tp, dx + (size_t) t * H, 1, dxh, dhw, nullptr);
+            moe::down_tile(staged, tp, dhw, dy_new + (size_t) t * K * H, nullptr);
+        }
+        CK(cudaEventRecord(end));
+        CK(cudaEventSynchronize(end));
+        float ms;
+        CK(cudaEventElapsedTime(&ms, begin, end));
+        CK(cudaEventDestroy(end));
+        CK(cudaEventDestroy(begin));
+        CK(cudaFree(slots));
+        CK(cudaHostUnregister(host.data()));
+        std::vector<float> a((size_t) P * H), b(a.size());
+        CK(cudaMemcpy(a.data(), dy_old, a.size() * 4, cudaMemcpyDeviceToHost));
+        CK(cudaMemcpy(b.data(), dy_new, b.size() * 4, cudaMemcpyDeviceToHost));
+        if (std::memcmp(a.data(), b.data(), a.size() * 4)) {
+            std::printf("staged expert rows differ from resident decode\n");
+            return 1;
+        }
+        std::printf("staged: %d rows x %d experts match resident decode, %.2f us/row, %.2f GB/s of weights\n",
+                    N, K, 1000.0 * ms / N, (double) P * blob / (ms * 1e6));
     }
 
     // the grouped path (as forward_ops.hpp's moe_apply runs it)

@@ -41,6 +41,10 @@ class Checkpoint:
         self.files = sorted(self.dir.glob("*.safetensors")) + sorted(self.dir.glob("tensors/*.safetensors"))
         shard = r"model\.safetensors" if single else r"model(?:-q-model)?-\d+-of-\d+\.safetensors"
         self.shards = [p for p in self.files if re.fullmatch(shard, p.name)]
+        # Some exporters number the shards without the total. Require the index to account for every tensor.
+        indexed = not single and not self.shards and (self.dir / "model.safetensors.index.json").is_file()
+        if indexed:
+            self.shards = [p for p in self.files if re.fullmatch(r"model-\d+\.safetensors", p.name)]
         if not self.shards:
             raise S.ConvertError(f"{self.dir}: no model-NNNNN-of-NNNNN.safetensors shards")
         side = side or {}
@@ -59,6 +63,11 @@ class Checkpoint:
                 elif not SKIP.match(k):
                     raise S.ConvertError(f"{p.name} is not a model-NNNNN-of-NNNNN shard and holds {k}, which would be "
                                          "dropped; only the n-gram table, drafter, vision and hyper-connection tensors may live there")
+
+        if indexed:
+            index = json.loads((self.dir / "model.safetensors.index.json").read_text(encoding="utf-8"))
+            if index.get("weight_map") != {k: self.t[k][0].name for k in self.order}:
+                raise S.ConvertError("safetensors index does not match the numbered shards")
 
     def raw(self, name) -> np.ndarray:
         p, off, _, _, n = self.t[name]

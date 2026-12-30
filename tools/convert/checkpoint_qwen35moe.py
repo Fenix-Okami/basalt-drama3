@@ -86,9 +86,7 @@ class MoePlan(Q.Plan):
         if int(tc["num_experts_per_tok"]) > self.n_expert or int(tc.get("shared_expert_intermediate_size", 0)) != self.ff:
             raise S.ConvertError("config.json: the routed and shared experts differ in width, which the pack does not hold")
         n_layers = int(tc["num_hidden_layers"])
-        for layer, prefix in [(l, f"{LAYER_PREFIX}{l}.") for l in range(n_layers)] + \
-                ([(n_layers, MTP_PREFIX)] if int(tc.get("mtp_num_hidden_layers", 0)) == 1 else []):
-            self.experts[layer] = self._layer_experts(ck, prefix)
+        self._read_experts(ck, n_layers)
         super().__init__(ck, head)
         if self.ff % 64 or self.hidden % 64:
             raise S.ConvertError("NVFP4 expert rows must be whole 64-value blocks")
@@ -97,6 +95,12 @@ class MoePlan(Q.Plan):
         self.blob = -(-raw // BLOB_ALIGN) * BLOB_ALIGN
         self.pad = self.blob - raw
         self.n_layers = n_layers
+
+    def _read_experts(self, ck, n_layers):
+        for layer in range(n_layers):
+            self.experts[layer] = self._layer_experts(ck, f"{LAYER_PREFIX}{layer}.")
+        if int(ck.text.get("mtp_num_hidden_layers", 0)) == 1:
+            self.experts[n_layers] = self._layer_experts(ck, MTP_PREFIX)
 
     def _layer_experts(self, ck, prefix):
         names = tuple(prefix + k for k in EXPERT_KEYS)

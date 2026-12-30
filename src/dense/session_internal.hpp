@@ -45,6 +45,21 @@ using namespace session_detail;
 // The session's own window graphs gone (session.cpp).
 void drop_graphs(SessionState& st);
 
+/// One or more single-row windows for a prediction module. Supply host tokens or FP32 embeddings.
+/// Return every normalized hidden row and up to two ranges of the last row's resident FP8 head.
+struct FeatureRows {
+    int64_t pos = 0;
+    int count = 0;
+    const int32_t* tokens = nullptr;
+    const float* embeddings = nullptr;
+    float* hidden = nullptr;
+    struct Slice { int first = 0, count = 0; float* dest = nullptr; };
+    int head_first = 0;     ///< first vocabulary row in the scored FP8 suffix
+    Slice logits[2]{};
+    bool device = false;    ///< all floats in device memory, ordered on the caller's CUDA stream
+    void* stream = nullptr;
+};
+
 class Session final : public model::BatchSession {
 public:
     explicit Session(Model& m) : m_(m), g_(m.g) {}
@@ -152,6 +167,9 @@ public:
     Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override;
     Result copy_logits(int row, float* out) override;
+    /// Dedicate the session and its unused prompt workspace to one-row feature windows.
+    Result prepare_features();
+    Result features(const FeatureRows& rows);
     bool weight_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     std::string info_words() const override;
     int64_t disk_min_tokens() const override { return 4096; }

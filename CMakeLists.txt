@@ -16,6 +16,10 @@ if("${CMAKE_PROJECT_TOP_LEVEL_INCLUDES}" STREQUAL "")
   unset(CMAKE_PROJECT_TOP_LEVEL_INCLUDES)
 endif()
 basalt_check_host_compiler()
+option(BASALT_BUILD_DRAMA3 "Build the Fish Audio Drama 3 speech library" OFF)
+if(BASALT_BUILD_DRAMA3)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 include(cmake/target_arch.cmake)
 # The version reaches the sources that print it as a header (on the include path of the targets that hold them), not
 # as a definition on every compile command: a new version recompiles those sources alone.
@@ -125,6 +129,9 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/python_env.cmake)
 
 # BASALT_MODELS: which models this build contains (all by default).
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/models.cmake)
+if(BASALT_BUILD_DRAMA3 AND NOT BASALT_MODEL_QWEN35MOE)
+  message(FATAL_ERROR "BASALT_BUILD_DRAMA3 requires qwen35moe in BASALT_MODELS")
+endif()
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/flag_table.cmake)
 
 # The application manifest, for every program that names a file path in its command line. Windows decodes argv and
