@@ -557,7 +557,7 @@ def _codec(pack, device, limit, voices=()):
         codec.to(device)
         codes = [codec.encode(x[None].to(device))[0][0].cpu() for x in samples]
     # _piece uses only the quantizer's decode side and the waveform decoder.
-    del codec.encoder, codec.quantizer.pre_module
+    del codec.encoder, codec.quantizer.pre_module, codec.quantizer.downsample
     return codec.to(device), [(text, c) for (_, text), c in zip(voices, codes)]
 
 
