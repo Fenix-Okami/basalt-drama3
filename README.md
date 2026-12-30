@@ -10,7 +10,7 @@
 **This fork adds text to speech to [Basalt](https://github.com/jesdga95/basalt).** It runs Fish Audio Drama 3, a 35B speech model, offline
 on one 16 GB NVIDIA Blackwell card.
 
-- **What it does:** turns text into speech, with up to 16 speakers in one text, voices copied from a recording, and playback while it speaks.
+- **What it does:** turns text into speech with reference-voice conditioning and streaming playback. Dialogue supports speaker tags 0–15 (not concurrent requests). Multiple input texts can be submitted in one invocation and synthesized sequentially using one model load.
 - **How it fits in 16 GB:** its experts, most of the weights, are stored in 4-bit NVFP4. The most used stay in VRAM, the others in RAM.
 - **Why a fork:** [the upstream maintainer explained in issue #1692](https://github.com/jesdga95/basalt/issues/1692#issuecomment-7483803505) that Basalt is focused on text and vision LLMs, and audio models are outside its current scope. Drama 3's language backbone is a close fit, but its audio codebook decoder and vocoder require a separate pipeline. This fork implements that speech pipeline independently.
 - **What you need:** Windows (Linux is untested), a Blackwell GPU, and to [build it yourself](docs/models/drama-3.md#set-up).
@@ -24,7 +24,7 @@ python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "T
 
 ## Results on the one machine it was tested on
 
-![Illustration of the test desktop's case, ASUS Prime RTX 5070 Ti graphics card, DDR4 memory and NVMe SSD](docs/assets/test-hardware.png)
+![Illustration of the test desktop's glass-sided case with illuminated internals, ASUS Prime RTX 5070 Ti graphics card, DDR4 memory and NVMe SSD](docs/assets/test-hardware.png)
 
 The single desktop used for all published Drama 3 measurements. Hardware illustration, not a photograph.
 
