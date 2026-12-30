@@ -68,6 +68,11 @@ def _checked(pack, name):
     return data
 
 
+def _upload(array, device):
+    """Copy a small array to the card without waiting for the work queued there."""
+    return torch.as_tensor(array).pin_memory().to(device, non_blocking=True)
+
+
 class Backbone:
     """Basalt's decoder for several lines, one sequence each. The token embedding stays on the host."""
 
@@ -139,7 +144,7 @@ class Backbone:
         ids = np.array(lines, np.int32)
         self._check(self.lib.drama3_step_lines_cuda(self.handle, ids.ctypes.data, len(lines), rows.data_ptr(),
                                                     hidden.data_ptr(), scores.data_ptr(), self._stream()))
-        at = torch.tensor(lines, device=self.device)
+        at = _upload(lines, self.device)
         self.hidden[at] = hidden.to(torch.bfloat16).float()   # as Fish's tower gets them
         self.scores[at] = scores
 
@@ -265,9 +270,9 @@ class CodebookDecoder(FishOmniAudioDecoder):
             self.noise[i].exponential_(generator=take.random)
             window = take.tokens[-RAS_WINDOW_FRAMES:]
             state[i, 0], state[i, 1:12], state[i, 12:12 + len(window)] = len(take.tokens) - 1, take.frame, window
-        at = torch.tensor(lines + lines[:1] * len(idle), device=self.device)
+        at = _upload(lines + lines[:1] * len(idle), self.device)
         self.hidden[:count], self.scores[:count] = hidden[at], scores[at]
-        self.state[:count] = torch.from_numpy(state).to(self.device)
+        self.state[:count] = _upload(state, self.device)
         frames = torch.empty((count, 11), dtype=torch.int32)
         stream = torch.cuda.current_stream(self.device).cuda_stream
         if self.lib.drama3_tower_step(self.handle, count, frames.data_ptr(), stream):
