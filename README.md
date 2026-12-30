@@ -5,9 +5,9 @@
 
 <p align="center"><b>basalt-drama3</b>, an unofficial fork. Built with Fish Audio. Not made or endorsed by Basalt or Fish Audio.</p>
 
-[Basalt](https://github.com/jesdga95/basalt) with one addition: offline text to speech with Fish Audio Drama 3 on one NVIDIA Blackwell
-GPU. One NVFP4 `.basalt` file holds the whole model. The most used experts stay in VRAM and the others in system RAM, so that a 16 GB
-card is enough.
+A fork of [Basalt](https://github.com/jesdga95/basalt) by jesdga95 with one addition: offline text to speech with Fish
+Audio Drama 3 on one NVIDIA Blackwell GPU. One NVFP4 `.basalt` file holds the whole model. The most used experts stay in VRAM and the
+others in system RAM, so that a 16 GB card is enough.
 
 ```powershell
 python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "The sun is shining." --out sun.wav
@@ -55,6 +55,13 @@ the card's memory, the PCIe link, the RAM and the processor, not on the GPU alon
 - **Two licenses apply.** The code is under Basalt's [MIT license](LICENSE). Drama 3 and files converted from it are under the Fish Audio
   Community License, which limits commercial use and does not allow hosted services.
 - **It is a separate project.** The authors of Basalt and Fish Audio do not maintain or endorse it. Report Drama 3 problems here, not to them.
+
+## Credits
+
+The engine is the work of [Basalt's author and contributors](https://github.com/jesdga95/basalt/graphs/contributors). This repository keeps
+their commits, authorship and [license](LICENSE), so GitHub counts them as contributors here too. They do not maintain this fork, and being
+counted does not mean that they endorse it. [Fenix-Okami](https://github.com/Fenix-Okami) maintains the fork and its Drama 3 support.
+[Origins of the added code](docs/fork.md#origins).
 
 The rest of this README is Basalt's.
 
