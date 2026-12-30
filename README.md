@@ -24,6 +24,24 @@ python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "T
 
 ## Results on the one machine it was tested on
 
+![Illustration of SOTERIA, its charcoal-and-orange desktop, Blackwell GPU, CPU, DDR4 memory and storage](docs/assets/soteria-hardware.png)
+
+**SOTERIA · ITHAKA Lab** — the home PC used for all published Drama 3 measurements. Hardware illustration, not a photograph.
+
+### Test system
+
+| Part | |
+| --- | --- |
+| GPU | One GeForce RTX 5070 Ti, 16 GB, at its stock 300 W limit, driver 621.47 |
+| GPU link | PCIe 4.0 x16. The card can do 5.0, the B550 board cannot |
+| Processor | AMD Ryzen 9 5900XT, 16 cores |
+| RAM | 64 GB, two sticks of DDR4-3600 in two channels |
+| Case | Fractal Design Define R |
+| Model file on | NVMe SSD (Samsung 970 EVO Plus) |
+| Software | Windows 11 Pro, CUDA 13.5, Visual Studio 2026, Python 3.12 |
+
+### Measured speech performance
+
 | | |
 | --- | --- |
 | Throughput while speaking | 84.7 audio frames a second, 3.9 times real time (median of 100 short takes) |
@@ -34,16 +52,7 @@ python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "T
 
 Speeds are with the model loaded. How these were measured: [speed](docs/models/drama-3.md#speed), [speech checks](docs/precision/drama-3.md#speech-checks).
 
-All of it comes from this one home PC:
-
-| Part | |
-| --- | --- |
-| GPU | One GeForce RTX 5070 Ti, 16 GB, at its stock 300 W limit, driver 621.47 |
-| GPU link | PCIe 4.0 x16. The card can do 5.0, the B550 board cannot |
-| Processor | AMD Ryzen 9 5900XT, 16 cores |
-| RAM | 64 GB, two sticks of DDR4-3600 in two channels |
-| Model file on | NVMe SSD (Samsung 970 EVO Plus) |
-| Software | Windows 11 Pro, CUDA 13.5, Visual Studio 2026, Python 3.12 |
+The single-stream speed measurements above use the loaded model on revision `07f70c22c` with 101 of 256 routed experts per layer cached in VRAM. Cold session setup took about 16 seconds; the figures are not cold-start throughput. The 23.84 GiB NVFP4 pack exceeds the 16 GB GPU's memory.
 
 Expect other numbers elsewhere. Experts that are not in VRAM come from RAM, over PCIe or through the processor, so the speed depends on
 the card's memory, the PCIe link, the RAM and the processor, not on the GPU alone.
