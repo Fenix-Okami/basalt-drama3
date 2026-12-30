@@ -58,10 +58,12 @@ the card's memory, the PCIe link, the RAM and the processor, not on the GPU alon
 
 ## Credits
 
-The engine is the work of [Basalt's author and contributors](https://github.com/jesdga95/basalt/graphs/contributors). This repository keeps
-their commits, authorship and [license](LICENSE), so GitHub counts them as contributors here too. They do not maintain this fork, and being
-counted does not mean that they endorse it. [Fenix-Okami](https://github.com/Fenix-Okami) maintains the fork and its Drama 3 support.
-[Origins of the added code](docs/fork.md#origins).
+The engine is the work of [Basalt's author and contributors](https://github.com/jesdga95/basalt/graphs/contributors). They do not
+maintain or endorse this fork. [Fenix-Okami](https://github.com/Fenix-Okami) maintains it and its Drama 3 support.
+
+The `main` branch starts from one commit that holds all of Basalt's files, so its history and blame do not name who wrote them. The
+[`full-history`](https://github.com/Fenix-Okami/basalt-drama3/tree/full-history) branch has the same files with every Basalt commit and
+its author. Basalt's [license](LICENSE) applies to both. [Origins of the added code](docs/fork.md#origins).
 
 The rest of this README is Basalt's.
 
