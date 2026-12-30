@@ -9,9 +9,12 @@ extern "C" {
 
 typedef struct Drama3Session Drama3Session;
 
-// UTF-8 pack path, context in rows and CUDA device ordinal. With cpu_experts, the processor computes most of the experts
-// that have no copy in VRAM. The results then depend on which ones have, so on the VRAM and the rows before. Null on failure.
-Drama3Session* drama3_open(const char* pack, int context, int device, int cpu_experts);
+// UTF-8 pack path, context in rows for each of 1 to 8 lines (sequences that share the model) and CUDA device ordinal.
+// With cpu_experts, the processor computes most of the experts that have no copy in VRAM. The results then depend on which
+// ones have, so on the VRAM and the rows before. Null on failure.
+Drama3Session* drama3_open(const char* pack, int context, int lines, int device, int cpu_experts);
+// The line that the calls below work on, except drama3_step_lines_cuda. The first one after opening.
+int drama3_select(Drama3Session* session, int line);
 void drama3_close(Drama3Session* session);
 // Thread-local, valid until the next open, prefill or step on this thread.
 const char* drama3_error(void);
@@ -32,12 +35,15 @@ int drama3_prefill_embeddings_cuda(Drama3Session* session, const float* rows, in
                                    float* scores, void* stream);
 // Continue the sequence with n more rows. Hidden is [n, 2048].
 int drama3_step_cuda(Drama3Session* session, const float* rows, int n, float* hidden, float* scores, void* stream);
+// Continue n distinct lines together, with one row each. Hidden is [n, 2048] and scores are [n, 4097].
+int drama3_step_lines_cuda(Drama3Session* session, const int32_t* lines, int n, const float* rows, float* hidden,
+                           float* scores, void* stream);
 
-// Keep the state after the rows read so far, for any number of rewinds to it. The next prefill drops it.
+// Keep the line's state after the rows read so far, for any number of rewinds to it. The next prefill drops it.
 int drama3_keep(Drama3Session* session);
 int drama3_rewind(Drama3Session* session);
 
-// Fish's codebook tower for one sequence. The caller owns every array, all in CUDA device memory and live until close.
+// Fish's codebook tower for 1, 2, 4 or 8 lines. The caller owns every array, all in CUDA device memory and live until close.
 enum {
     DRAMA3_TOWER_SHARED = 4,       // layers before the first code is drawn
     DRAMA3_TOWER_LAYERS = 13,
@@ -56,26 +62,26 @@ typedef struct Drama3TowerLayer {
     const uint16_t* embedding;     // BF16 [4096, 2048]
     // FP32 RMS norm multipliers, [2048] except the [256] query and key norms.
     const float *embedding_norm, *hidden_norm, *attention_norm, *query_norm, *key_norm, *ffn_norm, *output_norm;
-    uint16_t *keys, *values;       // BF16 [2, capacity, 256]
+    uint16_t *keys, *values;       // BF16 [lines, 2, capacity, 256]
 } Drama3TowerLayer;
 typedef struct Drama3TowerSpec {
     Drama3TowerLayer layers[DRAMA3_TOWER_LAYERS];
     const uint16_t* codebooks;     // BF16 [10 * 4096, 2048]
     const float* frequencies;      // the 32 rotary frequencies
     int capacity;
-    // A step's inputs: the backbone's hidden row and 4097 scores, exponential noise [DRAMA3_TOWER_NOISE], and the
-    // position, the input frame's 11 ids and the last DRAMA3_TOWER_WINDOW main tokens.
+    // A step's inputs, one row for each frame to draw: the backbone's hidden row and 4097 scores, exponential noise
+    // [DRAMA3_TOWER_NOISE], and the position, the input frame's 11 ids, the last DRAMA3_TOWER_WINDOW main tokens and the line.
     const float *hidden, *scores, *noise;
     const int32_t* state;
 } Drama3TowerSpec;
 typedef struct Drama3Tower Drama3Tower;
 
 // Null on failure, see drama3_error.
-Drama3Tower* drama3_tower_open(const Drama3TowerSpec* spec, int device);
+Drama3Tower* drama3_tower_open(const Drama3TowerSpec* spec, int lines, int device);
 void drama3_tower_close(Drama3Tower* tower);
-// Draw the frame after the input one with Fish's reference sampling, ordered on the caller's cudaStream_t.
-// Wait for it and write its 11 ids to host memory.
-int drama3_tower_step(Drama3Tower* tower, int32_t* frame, void* stream);
+// Draw the frames after n input ones (1, 2, 4 or 8, of distinct lines) with Fish's reference sampling, ordered on the
+// caller's cudaStream_t. Wait for them and write their 11 ids each to host memory.
+int drama3_tower_step(Drama3Tower* tower, int n, int32_t* frames, void* stream);
 
 #ifdef __cplusplus
 }

@@ -30,11 +30,11 @@ ExpertPlan expert_plan(const GgufFile& gg, const dense::Geometry& g, const dense
         if (nv < g.n_vocab && kernels::nvfp4p::fits(nv, (int64_t) head->shape[0]))
             copies += core::cuda_malloc_bytes(kernels::nvfp4p::bytes(nv, (int64_t) head->shape[0])) + core::cuda_malloc_bytes(16);
     }
-    const uint64_t session = dense::session_bytes(g, o.max_context, mtp, o.kv_format(), o.kv_resident);
+    const uint64_t session = dense::session_bytes(g, o.max_context, mtp, o.kv_format(), o.kv_resident) - dense::feature_session_spared(g, o);
     const uint64_t slots = o.kv_pool && !o.kv_floor ? 1 : (uint64_t) o.sessions;
     const uint64_t keep = reserve + kStartMargin + copies + dense::pool_spare_bytes(o)
                           + std::max(dense::shared_bytes(g, o), dense::start_scratch_bytes(g, o, {}))
-                          + slots * (session + dense::kSessionGraphs);
+                          + slots * session + (o.feature_rows ? 1 : slots) * dense::kSessionGraphs;
     return {resident_expert_layers(layers, layer, free, keep),
             kept_experts(layers, g.moe_experts, layer / (uint64_t) g.moe_experts, free, keep), copies};
 }

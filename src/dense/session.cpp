@@ -21,12 +21,13 @@ bool init_state(Model& m, SessionState& st, std::string& err) {
     const size_t blockbytes = block ? (size_t) block_session_bytes(g, m.w.dflash) : 0;
     // with the KV pool the arena holds no cells: each cache reserves the whole context's range and maps it as it is used
     const bool pooled = m.o.kv_pool;
-    const bool alt = !pooled || m.sessions_made++ == 0;
+    const bool lone = m.o.feature_rows ? m.o.sessions == 1 : !pooled;
+    const bool alt = lone || (pooled && m.sessions_made++ == 0);
     const size_t C = (size_t) g.conv_channels(), HV = (size_t) g.gdn_v_heads;
     st.gdn_floats = (size_t) g.gdn_state * HV * g.gdn_state + C * 3;
     const size_t ng = (size_t) m.n_gdn;
     const uint64_t dev_bytes = session_bytes(g, pooled ? 0 : m.o.max_context, mtp, m.o.kv_format(), m.o.kv_resident, m.lb, m.le) -
-                               (alt ? 0 : ng * st.gdn_floats * 4);
+                               (m.o.feature_rows ? feature_session_spared(g, m.o) : alt ? 0 : ng * st.gdn_floats * 4);
     // with the KV pool the session's own buffers are a fixed region of the pool too, mapped while the slot holds a
     // conversation (kv_back), so an idle slot costs nothing
     if (pooled) {
@@ -146,7 +147,7 @@ bool init_state(Model& m, SessionState& st, std::string& err) {
         }
     }
     if (head) {
-        st.logits = st.arena.take<float>((size_t) kWindow * g.n_vocab);
+        st.logits = st.arena.take<float>((size_t) (m.o.feature_rows ? 1 : kWindow) * g.n_vocab);
         st.picks = st.arena.take<int32_t>(kWindow);
     }
     st.n_keep = st.arena.take<int32_t>(4);

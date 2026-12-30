@@ -62,6 +62,7 @@ $pack = 'models\Drama-3-NVFP4.basalt'
 | Option | |
 | --- | --- |
 | `--text`, `--out` | Repeat both, in order, to speak several texts with one load. An existing file is never overwritten. |
+| `--batch` | Speak 1, 2, 4 or 8 texts at the same time, default 1. |
 | `--voice`, `--voice-text` | A recording to speak like and the exact words in it. Repeat both for several speakers. |
 | `--stream` | Also play the speech while it is generated. Needs FFmpeg's `ffplay` on the PATH. |
 | `--seed` | Default 42. Each text starts from it. |
@@ -70,6 +71,9 @@ $pack = 'models\Drama-3-NVFP4.basalt'
 
 - **Dialogue:** start each turn with a tag, `<|speaker:0|>` to `<|speaker:15|>`. A new speaker starts a new chunk, and recent text and
   audio carry over to the next one.
+- **Batches:** together the texts take less time, but each one takes longer ([speed](#speed)). A finished text makes room for the next.
+  Every text keeps its own history, seed and retries. The chunks of one text run in order, so split a long script into several texts to
+  speak its parts at once. `--stream` plays one text at a time and can't be combined with `--batch`.
 - **Voices:** use a clean recording of one speaker, 10 to 30 s long, in WAV, FLAC or MP3. For a dialogue, start each `--voice-text`
   with its speaker's tag; without one it belongs to speaker 0. Samples and text share a prompt of 8,192 rows, at 21.53 rows a
   second of audio. Fish's license requires the consent of the person whose voice you imitate.
@@ -97,13 +101,13 @@ with SpeechSession("models/Drama-3-NVFP4.basalt", voices=[("narrator.wav", "The 
 
 Run it in the Fish environment from the repository root. The model stays loaded until the block ends, for one caller at a time. Each call
 starts without history; pass a dialogue as one text. `voices`, `max_frames` and `cpu_experts` are set when the session opens. `stream`
-gets each piece as mono PCM16 bytes at 44,100 Hz, and generation waits until it returns.
+gets each piece as mono PCM16 bytes at 44,100 Hz, and generation waits until it returns. A session speaks one text at a time.
 
 ## Architecture
 
 - **Backbone:** the `qwen35moe` stack of [Qwen3.6-35B-A3B](qwen36-35b-a3b.md): 40 layers (30 gated delta-net, 10 gated attention), width
   2,048, 256 routed experts a layer, 8 used, plus a shared one. It draws the first code of each audio frame from 4,096, or the end.
-- **Codebook decoder:** 13 layers that draw the frame's other nine codes, as one CUDA graph, with kernels adapted from
+- **Codebook decoder:** 13 layers that draw the frame's other nine codes, as one CUDA graph for up to 8 texts, with kernels adapted from
   [drama-rs](https://github.com/apiplant/drama-rs).
 - **Codec:** Fish's PyTorch code turns frames into sound, about a second at a time, while the next ones are generated. A frame is 2,048
   samples, so 21.53 frames a second is real time.
@@ -121,9 +125,11 @@ What each part computes in: [precision](../precision/drama-3.md).
 - **Missing experts:** one that is used often enough is copied over PCIe in place of the least used copy. The processor computes the
   others from RAM, on all its cores. Uses count half as much after 100 rows (32 with `--no-cpu-experts`), so the copies follow the text,
   voice and language. Prompt rows run on the GPU alone, up to 512 together.
+- **Batches:** each text needs VRAM for its own state, which leaves room for fewer experts. The amount grows with `--max-frames` and with
+  texts long enough for several chunks. An expert that several texts use is copied or computed once for all of them.
 - **Less VRAM:** with room for fewer than 8 experts a layer the GPU reads them over PCIe in place, which is much slower. If all fit, they
   all stay in VRAM. Neither end was measured.
-- **One card, one text at a time.** No batching and no second GPU.
+- **One card.** No second GPU.
 
 ## Speed
 
@@ -174,9 +180,10 @@ ctest --test-dir build -C Release -R '^qwen35_drama3_' --no-tests=error --output
 ```
 
 - `qwen35_drama3_pack_test`: the speech sections and the geometry, on the processor.
-- `qwen35_drama3_session_test`: a known first code, and bitwise agreement of token ids, embeddings, single rows and long prompts on host
-  and CUDA buffers.
-- `qwen35_drama3_speech_test`: retries, the codebook decoder against Fish's code, whole WAV files, and a kept voice against a fresh one.
+- `qwen35_drama3_session_test`: a known first code, and bitwise agreement of token ids, embeddings, single rows, long prompts and texts
+  that run together, on host and CUDA buffers.
+- `qwen35_drama3_speech_test`: retries, the codebook decoder against Fish's code, whole WAV files, and a kept voice
+  against a fresh one in a batch.
 - `qwen35_moe_parity_test`: experts copied from RAM or computed by the processor against the same ones resident in VRAM.
 
 Without the two variables the first three are skipped. The retry tests alone need no pack:

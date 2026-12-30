@@ -1,4 +1,4 @@
-// src/dense/host_experts.hpp - the CPU's share of a lone row's routed experts.
+// src/dense/host_experts.hpp - the CPU's share of a decode window's routed experts.
 #pragma once
 
 #include "basalt/dense/model.hpp"
@@ -13,7 +13,7 @@ namespace basalt::dense {
 /// A thread that answers kernels::moe::share_experts: the expert pool computes the experts it names from their home in RAM.
 class HostExperts {
 public:
-    static std::unique_ptr<HostExperts> make(const Geometry& g, std::string& err);
+    static std::unique_ptr<HostExperts> make(const Geometry& g, int rows, std::string& err);
     /// The card has finished every graph with the share in it.
     ~HostExperts();
     HostExperts(const HostExperts&) = delete;

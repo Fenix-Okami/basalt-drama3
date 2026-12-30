@@ -195,6 +195,9 @@ bool size_kv_pool(Model& m, uint64_t reserve, std::string& err);
 /// With the KV pool: the device memory a slot's own window graphs take while it runs (one per window length it runs
 /// alone, a few MiB each), counted in the pool's budget beside its pages (core::PooledKv::set_unmapped).
 constexpr uint64_t kSessionGraphs = 32ull << 20;
+/// Of session_bytes, what a session of feature rows (Options::feature_rows) does without: all but one row of logits and,
+/// beside other sessions, the second recurrent state.
+uint64_t feature_session_spared(const Geometry& g, const Options& o);
 /// With the KV pool: the per-position caches of a session on the card that holds layers [o.layer_begin, o.layer_end), each
 /// one's bytes a position in the order the session lays them side by side (core::PooledKv::add_cells): every attention
 /// layer's K and V (and their scales), then the MTP drafter's on the card that holds layer 0.

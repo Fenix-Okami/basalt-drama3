@@ -77,6 +77,48 @@ void cuda_rows(Drama3Session* h, const std::vector<float>& rows, const std::vect
     }
 }
 
+// Three lines at different rows, continued together. The last one starts over after the first step.
+void together(Drama3Session* h, const std::vector<float>& rows, const std::vector<float>& hidden,
+              const std::array<float, 4097>& logits) {
+    constexpr int lines = 3;
+    struct Buffer {
+        float* p = nullptr;
+        ~Buffer() { if (p) cudaFree(p); }
+    } b;
+    const size_t scored = logits.size();
+    gpu(cudaMalloc(&b.p, 2 * rows.size() * sizeof(float) + lines * (2 * width + scored) * sizeof(float)));
+    float *out = b.p + rows.size(), *in = out + rows.size(), *next = in + lines * width, *scores = next + lines * width;
+    gpu(cudaMemcpy(b.p, rows.data(), rows.size() * sizeof(float), cudaMemcpyHostToDevice));
+    int pos[lines];
+    const auto start = [&](int line) {
+        pos[line] = n - 6 + 2 * line;
+        check(drama3_select(h, line));
+        check(drama3_prefill_embeddings_cuda(h, b.p, pos[line], out, scores, nullptr));
+    };
+    for (int line = 0; line < lines; ++line) start(line);
+    for (int step = 0;; ++step) {
+        std::vector<int32_t> live;
+        for (int line = lines; line-- > 0;)
+            if (pos[line] < n) live.push_back(line);
+        if (live.empty()) break;
+        for (size_t k = 0; k < live.size(); ++k)
+            gpu(cudaMemcpyAsync(in + k * width, b.p + pos[live[k]] * width, width * sizeof(float), cudaMemcpyDeviceToDevice, nullptr));
+        check(drama3_step_lines_cuda(h, live.data(), (int) live.size(), in, next, scores, nullptr));
+        std::vector<float> row(live.size() * width), last(live.size() * scored);
+        gpu(cudaMemcpy(row.data(), next, row.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        gpu(cudaMemcpy(last.data(), scores, last.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        for (size_t k = 0; k < live.size(); ++k) {
+            const int at = pos[live[k]]++;
+            if (!std::equal(row.begin() + k * width, row.begin() + (k + 1) * width, hidden.begin() + at * width) ||
+                (at == n - 1 && !std::equal(logits.begin(), logits.end(), last.begin() + k * scored)))
+                throw std::runtime_error("a line continued with others differs from the token prompt");
+        }
+        if (step == 0) start(lines - 1);
+    }
+    const int32_t twice[] = {0, 0};
+    if (!drama3_step_lines_cuda(h, twice, 2, in, next, scores, nullptr)) throw std::runtime_error("accepted a line twice");
+}
+
 std::vector<float> embeddings(const char* path) {
     basalt::core::ModelFile f;
     std::string err;
@@ -104,7 +146,7 @@ int main(int argc, char** argv) try {
     }
     auto rows = embeddings(path);
     using Handle = std::unique_ptr<Drama3Session, decltype(&drama3_close)>;
-    Handle h(drama3_open(path, n * turns, 0, 0), drama3_close);
+    Handle h(drama3_open(path, n * turns, 1, 0, 0), drama3_close);
     if (!h) throw std::runtime_error(drama3_error());
     const auto step_all = [&](const float* in, int count, float* out, float* scores) {
         check(drama3_prefill_embeddings(h.get(), in, 1, out, scores));
@@ -141,9 +183,14 @@ int main(int argc, char** argv) try {
         throw std::runtime_error("accepted a non-finite embedding");
     rows[0] = first;
     std::printf("ok: %d hidden rows and %zu scores, host and both CUDA streams agree\n", n, scores.size());
+    h.reset();
+    h.reset(drama3_open(path, n, 3, 0, 0));
+    if (!h) throw std::runtime_error(drama3_error());
+    together(h.get(), rows, hidden, logits);
+    std::puts("ok: lines continued together agree");
     // The CPU takes its share of single rows. It rounds them, so they come close to the card's alone.
     h.reset();
-    h.reset(drama3_open(path, n, 0, 1));
+    h.reset(drama3_open(path, n, 1, 0, 1));
     if (!h) throw std::runtime_error(drama3_error());
     step_all(rows.data(), n, cached.data(), scores.data());
     double apart = 0, size = 0;

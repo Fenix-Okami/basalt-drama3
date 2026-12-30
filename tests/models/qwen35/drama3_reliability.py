@@ -18,32 +18,38 @@ from src.models.qwen35 import drama3 as d
 
 class RecoveryTest(unittest.TestCase):
     def setUp(self):
-        self.model = NS(tokenizer=None, backbone=NS(device=torch.device("cpu"), keep=False), audio_decoder=NS(),
-                        config=NS(audio_decoder=NS(vocab_size=4096)))
+        self.model = NS(tokenizer=NS(encode=lambda text: NS(ids=list(text))), device=torch.device("cpu"), lines=1,
+                        cfg=NS(audio_decoder=NS(vocab_size=4096, num_codebooks=10), eos_token_id=-1),
+                        read=self.read, draw=self.draw, feed=lambda takes: None, close=lambda: None)
         self.codec = NS(sample_rate=44100, frame_length=2048)
         self.enterContext(patch.object(
             d, "_piece", lambda codec, codes, start: codes[0, start:].float().repeat_interleave(2048)))
         self.enterContext(patch.object(d, "_codec", return_value=(self.codec, [])))
-        self.calls, self.history, self.script = [], [], []
+        self.enterContext(patch.object(d, "_prompt", self.prompt))
+        self.calls, self.history, self.script, self.on = [], [], [], []
 
-        def prompt(text, tokenizer, cfg, history, voices=()):
-            self.history.append((text, [s for s, _ in next(history.candidates())]))
-            return text
+    def prompt(self, text, tokenizer, cfg, history, voices=()):
+        self.history.append((text, [s for s, _ in next(history.candidates())]))
+        return self.rows(text)
 
-        def generate(model, text, **kw):
-            self.assertEqual((kw["temperature"], kw["top_p"], kw["top_k"]), (1.0, 1.0, 0))
-            self.assertEqual(model.backbone.pos, 0)
-            model.backbone.pos = 99
-            model.backbone.decode_start = time.perf_counter()
-            self.calls.append((text, torch.initial_seed(), kw["max_new_tokens"]))
-            count, reason, code = self.script.pop(0)
-            return torch.full((count, 11), code, dtype=torch.long), reason
+    def rows(self, text):
+        return torch.tensor([[ord(c)] * 11 for c in text])
 
-        self.enterContext(patch.object(d, "_prompt", prompt))
-        self.enterContext(patch.object(d, "generate_drama3", generate))
+    def read(self, take):
+        count, reason, code = self.script.pop(0)
+        take.plan = iter([torch.full((11,), code)] * count + [torch.full((11,), -1)] * (reason == "eos"))
+        take.started = time.perf_counter()
+        self.calls.append(("".join(map(chr, take.tokens)), take.random.initial_seed(), take.limit))
+        self.on.append(take.line)
+
+    def draw(self, takes):
+        return torch.stack([next(take.plan) for take in takes])
+
+    def utterance(self, *chunks, limit=5, **kw):
+        return d._utterance(self.model, self.codec, chunks, self.rows(chunks[0]), limit, 42, **kw)
 
     def run_chunks(self, *chunks):
-        return d._utterance(self.model, self.codec, chunks, chunks[0], 5, 42, request=3)
+        return d._speak(self.model, [self.utterance(*chunks, request=3)])[0]
 
     def test_sentences(self):
         for text, expected in [
@@ -107,11 +113,9 @@ class RecoveryTest(unittest.TestCase):
         self.assertFalse(d._no_speech(noise * .003 * syllables, 44100))
         self.assertFalse(d._no_speech(noise * .1, 44100))
 
-    def test_live_pause_check_skips_prompt(self):
-        check = d._PauseCheck(self.codec)
-        row = torch.ones(1, 11, dtype=torch.long)
-        check.observe(row)
-        self.assertFalse(check.rows)
+    def test_live_pause_check(self):
+        check = d._PauseCheck(self.codec, self.model.device)
+        row = torch.ones(11, dtype=torch.long)
         for i in range(109):
             check.observe(row if i < 16 else row * 0)
         with self.assertRaises(d._Stalled):
@@ -121,38 +125,49 @@ class RecoveryTest(unittest.TestCase):
 
     def test_stream(self):
         # A failed take has already been heard. The WAV and the rest of the stream hold accepted audio only.
-        def generate(model, text, **kw):
-            model.backbone.decode_start = time.perf_counter()
-            count, reason, code = self.script.pop(0)
-            frames = torch.full((count, 11), code)
-            for row in (frames[:1], *frames.split(1)):
-                model.audio_decoder.pause_check.observe(row)
-            return frames, reason
-
         self.script = [(20, "length", 1), (16, "eos", 2), (19, "eos", 3)]
         pieces = []
-        with patch.object(d, "generate_drama3", generate), \
-                patch.object(d, "_pcm16", lambda x: (int(x[0]), len(x) // 2048)):
-            out = d._utterance(self.model, self.codec, ("Wait. Leave.",), "Wait. Leave.", 20, 42, stream=pieces.append)
+        with patch.object(d, "_pcm16", lambda x: (int(x[0]), len(x) // 2048)):
+            out, = d._speak(self.model, [self.utterance("Wait. Leave.", limit=20, stream=pieces.append)])
         self.assertEqual(pieces, [(1, 8), (1, 8), (2, 8), (2, 8), (3, 8), (3, 8), (3, 3)])
         self.assertEqual([len(x) // 2048 for x in out], [16, 19])
+
+    def test_lines(self):
+        # A line goes on with the next text when its own is done. Each text has its own history, seeds and retries.
+        self.model.lines = 2
+        self.script = [(4, "eos", 1), (1, "eos", 2), (5, "length", 9), (1, "eos", 3), (1, "eos", 6), (2, "eos", 4),
+                       (1, "eos", 5)]
+        out = d._speak(self.model, [self.utterance("A", "B"), self.utterance("C"), self.utterance("One. Two."),
+                                    self.utterance("D")])
+        self.assertEqual([[int(t[0]) for t in parts] for parts in out], [[1, 3], [2], [4, 5], [6]])
+        self.assertEqual([c[:2] for c in self.calls], [("A", 42), ("C", 42), ("One. Two.", 42), ("B", 42), ("D", 42),
+                                                       ("One.", 43), ("Two.", 44)])
+        self.assertEqual(self.on, [0, 1, 1, 0, 0, 1, 1])
+        self.assertEqual(self.history, [("B", ["A"]), ("One.", []), ("Two.", ["One."])])
+
+    def test_room(self):
+        def prompt(text, tokenizer, cfg, history, voices):
+            return self.rows(text + "." * sum(len(s) + codes.size(1) for s, codes in next(history.candidates())))
+
+        with patch.object(d, "_prompt", prompt):
+            for chunks, rows in ((("Hello",), 5), (("One. Two.",), 2 * 9 + 50), (("Hi", "Hello"), 3 * 5 + 2 * 50)):
+                self.assertEqual(d._room([(("A",), self.rows("A")), (chunks, self.rows(chunks[0]))], self.model.cfg,
+                                         self.model.tokenizer, 50, ()), rows)
 
     def test_silent_waveform_not_in_history(self):
         self.script = [(1, "eos", 0), (2, "eos", 3)]
         out = self.run_chunks("Hello")
         self.assertEqual(self.history, [("Hello", [])])
         self.assertEqual(int(out[0][0]), 3)
-        self.assertIsNone(self.model.audio_decoder.pause_check)
 
     def test_batch_failure_writes_nothing(self):
         self.script = [(3, "eos", 1), (5, "length", 2), (0, "eos", 0)]
-        self.model.backbone.close = self.model.audio_decoder.close = lambda: None
-        with TemporaryDirectory() as folder, patch.object(d, "ModelFile"), patch.object(d, "_settings", return_value=(None, None)), \
-                patch.object(d, "_open_model", return_value=self.model) as opened, patch.object(torch.cuda, "current_device", return_value=0):
+        with TemporaryDirectory() as folder, patch.object(d, "ModelFile"), \
+                patch.object(d, "_settings", return_value=(self.model.cfg, self.model.tokenizer)), \
+                patch.object(d, "Model", return_value=self.model), patch.object(torch.cuda, "current_device", return_value=0):
             paths = [Path(folder) / s for s in ("a.wav", "b.wav")]
             with self.assertRaisesRegex(RuntimeError, "request 2, chunk 1.*eos after 0"):
                 d.synthesize(Path("unused"), ["Complete", "One. Two."], paths, 5, 42)
-            self.assertEqual(opened.call_args.args[3], d.DRAMA3_MAX_PROMPT_ROWS + 5)
             self.assertFalse(any(p.exists() for p in paths))
 
     def test_write_error_preserves_existing_files(self):
@@ -190,18 +205,15 @@ class VoiceTest(unittest.TestCase):
     def test_voice_is_its_own_prompt_chunk(self):
         # Column 0 of a system message with one audio row, then two user turns. 7 opens every message.
         prompt = torch.tensor([7, 1, 2, 300, 9, 7, 3, 9, 7, 4])[:, None].repeat(1, 11)
-        for keep, size in ((True, 5), (False, 10)):
-            backbone = NS(device=torch.device("cpu"), keep=keep)
-            model = NS(backbone=backbone, audio_decoder=NS(), config=NS(audio_decoder=NS(vocab_size=4096)))
-
-            def generate(model, prompt, **kw):
-                self.assertEqual(kw["prefill_chunk_size"], size)
-                backbone.decode_start = time.perf_counter()
-                return torch.ones((2, 11), dtype=torch.long), "eos"
-
-            with patch.object(d, "generate_drama3", generate):
-                watch = d._PauseCheck(NS(sample_rate=44100, frame_length=2048))
-                self.assertEqual(d._attempt(model, prompt, 5, watch)[1], "eos")
+        for keep, size in ((True, 5), (False, 0)):
+            seen = []
+            model = NS(keep=keep, device=torch.device("cpu"), _rows=lambda frames: frames, tower=NS(read=lambda *a: None),
+                       backbone=NS(read=lambda line, rows, keep: seen.append((line, len(rows), keep))))
+            take = d._Take(prompt, 5, None, None)
+            take.line = 1
+            with patch.object(torch.cuda, "current_stream"):
+                d.Model.read(model, take)
+            self.assertEqual(seen, [(1, 10, size)])
 
 
 @unittest.skipUnless(os.environ.get("BASALT_DRAMA3_PACK"), "needs a pack")
@@ -219,17 +231,22 @@ class PieceTest(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("BASALT_DRAMA3_PACK"), "needs a pack and a free GPU")
 class TowerTest(unittest.TestCase):
-    SETTINGS = dict(temperature=1.0, top_p=1.0, top_k=0, epsilon_cutoff=1e-3)
-
     @torch.inference_mode()
     def setUp(self):
         pack = d.ModelFile(os.environ["BASALT_DRAMA3_PACK"])
         self.cfg, _ = d._settings(pack)
         self.device = torch.device("cuda", torch.cuda.current_device())
         self.tower = d._tower(pack, self.cfg, self.device)
-        self.tower.setup_caches(128)
+        self.tower.reference_sampling = "argmax"    # the sampler that Basalt implements
+        self.tower.open(128, 4)
         self.addCleanup(self.tower.close)
         torch.manual_seed(37)
+
+    def draw(self, scores, hidden, history, frame, lines=(0,), seed=0):
+        """Rows of scores and hidden values are by line, the others by take."""
+        return self.tower.step([NS(line=line, tokens=tokens.tolist(), frame=row.tolist(),
+                                   random=torch.Generator(self.device).manual_seed(seed + line))
+                                for line, tokens, row in zip(lines, history, frame)], hidden, scores)
 
     def ids(self, scores):
         return torch.where(scores == 0, self.cfg.eos_token_id, self.cfg.semantic_start_token_id + scores - 1)
@@ -265,22 +282,44 @@ class TowerTest(unittest.TestCase):
         frames[::7, 0] = 100    # text rows
         hidden = torch.randn(rows, 2048, device=self.device, dtype=torch.bfloat16)
         positions = torch.arange(rows, device=self.device)
-        self.tower.prefill(hidden[:20], positions[:20], frames[:20], frames[1:21])
+        self.tower.read(0, hidden[:21], frames[:21])
         same = 0
-        with patch.object(torch.Tensor, "exponential_", lambda x: x.fill_(1)):
+        with patch.object(torch.Tensor, "exponential_", lambda x, generator=None: x.fill_(1)):
             for i in range(20, rows):
                 scores = torch.randn(1, 4097, device=self.device)
                 logits = torch.empty(1, self.cfg.text.vocab_size, device=self.device)
                 logits[:, self.ids(torch.arange(4097, device=self.device))] = scores
-                rest = hidden[i:i + 1], positions[i:i + 1], frames[i:i + 1], frames[:i + 1, 0]
                 with self.fp32():
-                    expected = d.FishOmniAudioDecoder.decode_step(self.tower, logits, *rest, **self.SETTINGS)
-                same += torch.equal(self.tower.decode_step(scores, *rest, **self.SETTINGS), expected.cpu())
+                    expected = self.tower.decode_step(
+                        logits, hidden[i:i + 1], positions[i:i + 1], frames[i:i + 1], frames[:i + 1, 0],
+                        temperature=1.0, top_p=1.0, top_k=0, epsilon_cutoff=1e-3)
+                same += torch.equal(self.draw(scores, hidden[i:i + 1], [frames[:i + 1, 0]], frames[i:i + 1]), expected.cpu())
         self.assertGreaterEqual(same, 39)   # rounding can order two close codes differently
 
     @torch.inference_mode()
+    def test_lines_match_single_ones(self):
+        codes = torch.randint(0, d.RESIDUAL_CODEBOOK_SIZE, (4, 60, 10), device=self.device)
+        frames = torch.cat((self.cfg.semantic_start_token_id + codes[..., :1], codes), 2)
+        hidden = torch.randn(4, 60, 2048, device=self.device, dtype=torch.bfloat16)
+        ends = [20, 33, 41, 58]
+        for line, end in enumerate(ends):
+            self.tower.read(line, hidden[line, :end + 1], frames[line, :end + 1])
+        last = torch.stack([hidden[line, end] for line, end in enumerate(ends)])
+        for seed in range(0, 40, 4):
+            scores = torch.randn(4, 4097, device=self.device)
+
+            def draw(*lines):
+                return self.draw(scores, last, [frames[i, :ends[i] + 1, 0] for i in lines],
+                                 [frames[i, ends[i]] for i in lines], lines, seed)
+
+            alone = torch.cat([draw(line) for line in range(4)])
+            for lines in ((0, 1, 2, 3), (2, 3)):
+                self.assertTrue(torch.equal(draw(*lines), alone[list(lines)]))
+        # The idle line fills the step up and loses its first row.
+        self.assertTrue(torch.equal(draw(3, 1, 0), alone[[3, 1, 0]]))
+
+    @torch.inference_mode()
     def test_reference_sampling(self):
-        position = torch.tensor([20], device=self.device)
         frames = torch.zeros(1, 11, device=self.device, dtype=torch.long)
         hidden = torch.randn(1, 2048, device=self.device, dtype=torch.bfloat16)
         replaced = 0
@@ -293,8 +332,8 @@ class TowerTest(unittest.TestCase):
                 scores[0, 0] = values[0, 1]
                 values, order, kept = reference_candidates(scores, 1.0, 0, 1.0, 1e-3)
                 history[-16:] = self.ids(order[0, 1:17])
-            frame = self.tower.decode_step(scores, hidden, position, frames, history, **self.SETTINGS)
-            keys = (values - self.tower.noise[order].log()).masked_fill(~kept, -torch.inf)
+            frame = self.draw(scores, hidden, [history], frames, seed=trial)
+            keys = (values - self.tower.noise[0][order].log()).masked_fill(~kept, -torch.inf)
             expected = self.ids(order[0, keys.argmax()])
             if (history[-16:] == expected).any():
                 expected, replaced = self.ids(order[0, 0]), replaced + 1
@@ -309,5 +348,4 @@ class TowerTest(unittest.TestCase):
         scores[0, 9] = torch.nan
         frames = torch.zeros(1, 11, device=self.device, dtype=torch.long)
         with self.assertRaisesRegex(RuntimeError, "non-finite"):
-            self.tower.decode_step(scores, torch.ones(1, 2048, device=self.device), torch.tensor([0], device=self.device),
-                                   frames, frames[:, 0], **self.SETTINGS)
+            self.draw(scores, torch.ones(1, 2048, device=self.device), [frames[:, 0]], frames)

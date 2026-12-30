@@ -10,6 +10,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -21,10 +22,12 @@ struct HostExperts::Impl {
     kernels::moe::HostShare share;
     cpu::NativeFmt fmt;
     size_t blob = 0;
-    int used = 0;
+    int used = 0, rows = 0;
     std::unique_ptr<cpu::ExpertPool> pool;
     std::vector<cpu::ExpertJobMulti> jobs;
-    alignas(64) uint8_t act[cpu::kNativeActBytes];
+    struct alignas(64) Act { uint8_t bytes[cpu::kNativeActBytes]; };
+    std::vector<Act> acts;      // [rows]
+    std::vector<int> job_of;    // [experts]: an expert's job, -1 without one
     std::atomic<uint64_t> computed{0};
     core::DoorbellNap nap;
     std::thread server;
@@ -42,15 +45,25 @@ struct HostExperts::Impl {
 
     void run() {
         int n = 0;
-        for (int p = 0; p < used; ++p) {
-            if (share.experts[p] < 0) continue;
-            cpu::ExpertJobMulti& job = jobs[(size_t) n++];
-            job.blob = share.bell->home + (size_t) share.experts[p] * blob;
-            job.nt = 1;
-            job.nact[0] = act;
-            job.out[0] = share.y + (size_t) p * (size_t) fmt.n_embd;
+        int ready = -1;   // the last row with its activations
+        const int pairs = std::min((int) share.bell->pairs, rows * used);
+        for (int p = 0; p < pairs; ++p) {
+            const int e = share.experts[p], row = p / used;
+            if (e < 0) continue;
+            if (row != ready) cpu::native_quant_act(fmt, share.x + (size_t) row * (size_t) fmt.n_embd, acts[(size_t) row].bytes);
+            ready = row;
+            int& at = job_of[(size_t) e];
+            if (at < 0) {
+                at = n++;
+                jobs[(size_t) at].blob = share.bell->home + (size_t) e * blob;
+                jobs[(size_t) at].nt = 0;
+            }
+            cpu::ExpertJobMulti& job = jobs[(size_t) at];
+            job.nact[job.nt] = acts[(size_t) row].bytes;
+            job.out[job.nt++] = share.y + (size_t) p * (size_t) fmt.n_embd;
         }
-        cpu::native_quant_act(fmt, share.x, act);
+        for (int p = 0; p < pairs; ++p)
+            if (share.experts[p] >= 0) job_of[(size_t) share.experts[p]] = -1;
         pool->run_split_multi_native(fmt, jobs.data(), n, true);
         computed.fetch_add((uint64_t) n, std::memory_order_relaxed);
     }
@@ -76,24 +89,28 @@ struct HostExperts::Impl {
 HostExperts::HostExperts(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 HostExperts::~HostExperts() = default;
 
-std::unique_ptr<HostExperts> HostExperts::make(const Geometry& g, std::string& err) {
+std::unique_ptr<HostExperts> HostExperts::make(const Geometry& g, int rows, std::string& err) {
     auto p = std::make_unique<Impl>();
     if (!cpu::native_fmt(GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, g.n_embd, g.moe_ff, p->fmt, err)) return nullptr;
     p->blob = kernels::moe::blob_bytes(g.n_embd, g.moe_ff);
     p->used = g.moe_used;
+    p->rows = rows;
+    p->acts.resize((size_t) rows);
+    p->job_of.assign((size_t) g.moe_experts, -1);
+    const size_t pairs = (size_t) rows * (size_t) g.moe_used;
     const auto mapped = [](auto*& at, size_t n) {
         return cudaHostAlloc((void**) &at, n * sizeof(*at), cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess;
     };
     kernels::moe::HostShare& h = p->share;
-    if (!mapped(h.bell, 1) || !mapped(h.x, (size_t) g.n_embd) || !mapped(h.experts, (size_t) g.moe_used) ||
-        !mapped(h.y, (size_t) g.moe_used * (size_t) g.n_embd) || cudaMalloc(&h.rings, sizeof(uint32_t)) != cudaSuccess ||
+    if (!mapped(h.bell, 1) || !mapped(h.x, (size_t) rows * (size_t) g.n_embd) || !mapped(h.experts, pairs) ||
+        !mapped(h.y, pairs * (size_t) g.n_embd) || cudaMalloc(&h.rings, sizeof(uint32_t)) != cudaSuccess ||
         cudaMemset(h.rings, 0, sizeof(uint32_t)) != cudaSuccess) {
         (void) cudaGetLastError();
         err = "cannot set up the experts' hand-off to the CPU";
         return nullptr;
     }
     *h.bell = {};
-    p->jobs.resize((size_t) g.moe_used);
+    p->jobs.resize(pairs);
     p->pool = std::make_unique<cpu::ExpertPool>(cpu::start_pool_workers(0, false, cpu::PoolAffinity::All), cpu::PoolAffinity::All);
     p->server = std::thread([impl = p.get()] { impl->serve(); });
     basalt::log::info("basalt dense", "routed experts: the CPU computes those not worth a copy (%d pool workers)", p->pool->workers());

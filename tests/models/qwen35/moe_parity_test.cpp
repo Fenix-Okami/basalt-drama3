@@ -116,8 +116,9 @@ int main(int argc, char** argv) {
             basalt::dense::Geometry g;
             g.n_embd = H;
             g.moe_ff = F;
+            g.moe_experts = E;
             g.moe_used = K;
-            if (!(cpu = basalt::dense::HostExperts::make(g, err))) { std::printf("%s\n", err.c_str()); return 1; }
+            if (!(cpu = basalt::dense::HostExperts::make(g, 1, err))) { std::printf("%s\n", err.c_str()); return 1; }
         }
         CK(cudaMalloc(&slots, kSlots * blob));
         CK(cudaMemcpy(slots, host.data(), kSlots * blob, cudaMemcpyHostToDevice));

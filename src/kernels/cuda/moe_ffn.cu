@@ -148,7 +148,7 @@ __device__ __forceinline__ int block_lowest(float v, float* red, int* at) {
 // is not __restrict__: such a load may be moved above the wait. With a bell, the misses left, their row x and a ring go to
 // the host.
 __global__ void __launch_bounds__(kMaxExperts) keep_kernel(const int32_t* idx, int pairs, KeptExperts k, float decay, float gain,
-                                                           ExpertCopies c, const float* x, int hidden, HostShare h) {
+                                                           ExpertCopies c, const float* x, int values, HostShare h) {
     __shared__ int s_used[kMaxExperts], s_at[kMaxExperts / 32];
     __shared__ float s_score[kMaxExperts], s_red[kMaxExperts / 32];
     __shared__ unsigned long long s_blob[kMaxExperts];
@@ -189,8 +189,8 @@ __global__ void __launch_bounds__(kMaxExperts) keep_kernel(const int32_t* idx, i
     }
     if (!h.bell || !__syncthreads_or(need < INFINITY)) return;
     for (int i = e; i < pairs; i += blockDim.x) h.experts[i] = k.blobs[idx[i]] ? -1 : idx[i];
-    for (int i = e; i < hidden; i += blockDim.x) h.x[i] = x[i];
-    if (e == 0) h.bell->home = k.home;
+    for (int i = e; i < values; i += blockDim.x) h.x[i] = x[i];
+    if (e == 0) h.bell->home = k.home, h.bell->pairs = (uint32_t) pairs;
     __threadfence_system();
     __syncthreads();
     if (e == 0) doorbell_store_release(&h.bell->ring, ++*h.rings);

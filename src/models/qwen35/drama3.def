@@ -1,5 +1,7 @@
 EXPORTS
     drama3_open
+    drama3_select
+    drama3_step_lines_cuda
     drama3_close
     drama3_error
     drama3_prefill
