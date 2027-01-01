@@ -3,6 +3,7 @@
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/expert_map.hpp"
+#include "basalt/core/load_progress.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/log.hpp"
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -95,6 +97,10 @@ struct Drama3Tower {
 };
 
 extern "C" const char* drama3_error(void) { return last_error; }
+
+extern "C" void drama3_load_progress(uint64_t* done, uint64_t* total) {
+    std::tie(*done, *total) = basalt::core::LoadProgress::bytes();
+}
 
 extern "C" Drama3Session* drama3_open(const char* pack, int context, int lines, int device, int cpu_experts) {
     using namespace basalt;
@@ -288,6 +294,8 @@ extern "C" int drama3_map(Drama3Session* h, Drama3Map* map) {
             for (size_t i = 0; i < uses.size(); ++i)
                 uses[i] = (uint32_t) std::lround(std::max(0.0, scores[i] - h->scores[i] * left) * scale * kFine);
             map->total = (int64_t) scores.size();
+            map->held = std::count(pair_homes.begin(), pair_homes.end(), (uint8_t) basalt::core::ExpertHome::Vram);
+            map->expert_bytes = (int64_t) decoder.expert_bytes();
             basalt::core::expert_map_build(pair_homes, uses, homes, routed);
             for (uint32_t& u : routed) u = (u + kFine / 2) / kFine;
             h->scores = std::move(scores);

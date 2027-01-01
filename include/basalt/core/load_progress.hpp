@@ -63,6 +63,8 @@ public:
     static void planning() { basalt::log::info("basalt load", "planning"); }
     /// The load is over: the final line, done == total.
     static void complete();
+    /// The start's bytes placed and its total, from any thread. Both 0 before a total is announced.
+    static std::pair<uint64_t, uint64_t> bytes();
     /// Reports the session state backed on a device (not part of the weights) for a context of `tokens`.
     /// `kind` is "" (the solo session), "slot" or "draft".
     static void kv(const std::string& target, uint64_t bytes, int64_t tokens, const char* kind = "");

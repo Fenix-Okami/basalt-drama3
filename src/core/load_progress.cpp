@@ -82,6 +82,11 @@ void LoadProgress::complete() {
     print_weights_locked();
 }
 
+std::pair<uint64_t, uint64_t> LoadProgress::bytes() {
+    std::lock_guard<std::mutex> lk(weights_mu());
+    return {weights().done, weights().total};
+}
+
 void LoadProgress::kv(const std::string& target, uint64_t bytes, int64_t tokens, const char* kind) {
     std::lock_guard<std::mutex> lk(weights_mu());
     basalt::log::info("basalt load", "kv %s%s%s %llu %lld", kind, kind[0] ? " " : "", target.c_str(),

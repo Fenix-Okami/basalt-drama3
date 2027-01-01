@@ -41,7 +41,8 @@ CODEC_SHA256 = "74fc41c5a7151c6f350af8bd7e5d6e3accfcc7f3dfbfac23afd35af07052bb2f
 
 class _Map(ct.Structure):
     _fields_ = [("experts", ct.c_int), ("cells", ct.c_int), ("total", ct.c_int64), ("homes", ct.c_uint8 * 576),
-                ("uses", ct.c_uint32 * 576), ("rows", ct.c_uint64), ("copied", ct.c_uint64), ("computed", ct.c_uint64)]
+                ("uses", ct.c_uint32 * 576), ("rows", ct.c_uint64), ("copied", ct.c_uint64), ("computed", ct.c_uint64),
+                ("held", ct.c_int64), ("expert_bytes", ct.c_int64)]
 
 
 def _library():
@@ -49,6 +50,8 @@ def _library():
     ptr = ct.c_void_p
     lib.drama3_open.argtypes = (ct.c_char_p, ct.c_int, ct.c_int, ct.c_int, ct.c_int)
     lib.drama3_open.restype = ptr
+    lib.drama3_load_progress.argtypes = (ptr, ptr)
+    lib.drama3_load_progress.restype = None
     lib.drama3_close.argtypes = (ptr,)
     lib.drama3_close.restype = None
     lib.drama3_error.argtypes = ()
@@ -105,6 +108,12 @@ class Backbone:
         self.handle = self.lib.drama3_open(self.pack.path.encode("utf-8"), capacity, lines, self.device.index, cpu_experts)
         if not self.handle:
             raise RuntimeError(self.lib.drama3_error().decode())
+
+    def progress(self):
+        """The bytes that `open` has placed and their total, from any thread. Both 0 before it knows the total."""
+        done, total = ct.c_uint64(), ct.c_uint64()
+        self.lib.drama3_load_progress(ct.byref(done), ct.byref(total))
+        return done.value, total.value
 
     def close(self):
         if self.handle:

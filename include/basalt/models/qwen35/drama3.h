@@ -13,6 +13,8 @@ typedef struct Drama3Session Drama3Session;
 // With cpu_experts, the processor computes most of the experts that have no copy in VRAM. The results then depend on which
 // ones have, so on the VRAM and the rows before. Null on failure.
 Drama3Session* drama3_open(const char* pack, int context, int lines, int device, int cpu_experts);
+// How much of the backbone the running or last drama3_open has placed, from any thread. Both 0 before it knows the total.
+void drama3_load_progress(uint64_t* done, uint64_t* total);
 // The line that the calls below work on, except drama3_step_lines_cuda. The first one after opening.
 int drama3_select(Drama3Session* session, int line);
 void drama3_close(Drama3Session* session);
@@ -52,6 +54,7 @@ typedef struct Drama3Map {
     uint8_t homes[DRAMA3_MAP_CELLS];     // 0 in VRAM, 2 in RAM
     uint32_t uses[DRAMA3_MAP_CELLS];     // since the last map, estimated from decaying scores. Lines that step together count once
     uint64_t rows, copied, computed;     // since opening: rows read, experts copied to the card and computed by the processor
+    int64_t held, expert_bytes;          // pairs in VRAM and the bytes of one. 0 if all experts stay on the card
 } Drama3Map;
 // Read the map from the card. Call it once the results of the last prefill or step have arrived, between two of them.
 int drama3_map(Drama3Session* session, Drama3Map* map);

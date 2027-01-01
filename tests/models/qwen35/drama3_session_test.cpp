@@ -130,6 +130,10 @@ void map_follows(Drama3Session* h, int steps) {
                 (unsigned long long) routed);
     if (m.cells != DRAMA3_MAP_CELLS || (m.experts && (m.total != 40 * 256 || uses * 50 < routed * 49 || uses * 50 > routed * 51)))
         throw std::runtime_error("the map does not follow the rows");
+    if (m.experts && (m.held <= 0 || m.held >= m.total || m.expert_bytes <= 0)) throw std::runtime_error("the map does not say what VRAM holds");
+    uint64_t done = 0, total = 0;
+    drama3_load_progress(&done, &total);
+    if (!total || done != total) throw std::runtime_error("the load did not count to its end");
     check(drama3_map(h, &m));
     if (std::any_of(m.uses, m.uses + m.cells, [](uint32_t v) { return v != 0; })) throw std::runtime_error("the map counts uses twice");
 }
