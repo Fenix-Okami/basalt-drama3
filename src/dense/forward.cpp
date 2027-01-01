@@ -187,6 +187,8 @@ model::Result Session::expert_use(uint64_t& copied, uint64_t& computed) {
     return {};
 }
 
+size_t Session::expert_bytes() const { return kernels::moe::blob_bytes(g_.n_embd, g_.moe_ff); }
+
 model::Result Session::expert_scores(std::vector<uint8_t>& homes, std::vector<float>& scores, int& half_life) {
     const size_t E = (size_t) g_.moe_experts;
     homes.clear();
