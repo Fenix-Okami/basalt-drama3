@@ -1,34 +1,73 @@
-/* ---------- the Voices page (voices.js): the saved voices at the start, the text and what was spoken beside them ---------- */
-.vo { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); column-gap: 40px; }
-.vo-side { min-height: 0; overflow-y: auto; padding: 22px 0 20px; padding-inline-end: 16px; border-inline-end: 1px solid var(--line-soft); }
-.vo-main { min-height: 0; overflow-y: auto; padding: 22px 0 40px; }
-.vo-main > * { max-width: 760px; }
-.vo-hd { display: flex; align-items: center; gap: 12px; min-height: 32px; margin-bottom: 12px; }
-.vo h2 { flex: 1; font: 500 var(--fs-label)/1 var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--fg-3); }
+/* ---------- the Voices page (voices.js): one surface with the text on the left, and the voices or what was spoken on the right.
+   The layout follows Fish Audio's text to speech page, whose model this is, in the console's own colours ---------- */
+.vo { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 372px; margin: 16px 0; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); overflow: hidden; }
 .vo ul { list-style: none; margin: 0; padding: 0; }
-.vo-row { display: flex; align-items: center; gap: 2px; padding-inline-end: 6px; border-radius: 8px; }
-.vo-row + .vo-row { margin-top: 2px; }
-.vo-row:hover { background: var(--surface); }
-.vo-row.on { background: var(--basalt-800); box-shadow: inset 2px 0 0 var(--accent); }
-html[dir="rtl"] .vo-row.on { box-shadow: inset -2px 0 0 var(--accent); }
-.vo-pick { flex: 1; min-width: 0; display: grid; gap: 5px; padding: 11px 12px; text-align: start; }
-.vo-pick b { font: 500 14px/1.3 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vo-pick span { font: 400 12px/1.3 var(--font-sans); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vo-tool { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 6px; color: var(--fg-3); }
-.vo-tool:hover { color: var(--fg); background: var(--raised); }
-.vo-sure { flex: none; height: 32px; padding: 0 8px; border-radius: 6px; font: 500 13px/1 var(--font-sans); color: #F0708A; }
-.vo-sure:hover { background: var(--raised); }
-.vo-note { min-height: 20px; font: 400 13px/1.5 var(--font-sans); color: var(--fg-3); overflow-wrap: anywhere; }
-.vo-note.bad, .vo-st.bad { color: #F0708A; }
-.vo-side > .vo-note { padding: 12px; }
-
-.vo input:not([type="file"]), .vo textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font: 400 14px/1.5 var(--font-sans); color: var(--fg); }
+.vo input:not([type="file"]):not([type="range"]), .vo textarea { width: 100%; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font: 400 14px/1.5 var(--font-sans); color: var(--fg); }
 .vo input:focus, .vo textarea:focus { outline: none; border-color: var(--basalt-500); }
 .vo ::placeholder { color: var(--fg-3); }
-.vo textarea { display: block; resize: vertical; }
 .vo audio { display: block; width: 100%; height: 40px; }
-.vo-new { display: grid; gap: 14px; margin-bottom: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
+.vo-pill { flex: none; min-height: 38px; padding: 0 20px; border-radius: 19px; background: var(--fg); font: 600 14px/1 var(--font-sans); color: var(--bg); }
+.vo-pill:hover { background: #fff; }
+.vo-pill[aria-disabled="true"] { opacity: .4; cursor: default; }
+.vo-pill.sm { min-height: 30px; padding: 0 14px; font-size: 13px; }
+.vo .btn { border-radius: 16px; }
+/* a voice's picture: two colours made from its name */
+.vo-orb { flex: none; width: 34px; height: 34px; border-radius: 50%; background: radial-gradient(circle at 32% 26%, hsl(var(--h) 80% 86%), hsl(var(--h) 58% 62%) 42%, hsl(calc(var(--h) + 55) 48% 38%)); }
+.vo-orb.own { background: radial-gradient(circle at 32% 26%, var(--ember-hot), var(--ember) 45%, var(--ember-deep)); }
+
+/* the text */
+.vo-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.vo-top { display: flex; align-items: center; gap: 10px; padding: 14px 16px 0; }
+.vo-as { display: flex; align-items: center; gap: 9px; flex: none; max-width: 45%; height: 38px; padding: 0 14px 0 6px; border: 1px solid var(--line); border-radius: 19px; font: 500 14px/1.3 var(--font-sans); }
+html[dir="rtl"] .vo-as { padding: 0 6px 0 14px; }
+.vo-as:hover { background: var(--raised); }
+.vo-as .vo-orb { width: 26px; height: 26px; }
+.vo-as b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vo #vo-direction { flex: 1; min-width: 0; height: 38px; padding: 0 16px; border-radius: 19px; }
+/* the tags are painted behind the text, which lies on them letter by letter: both boxes need the same type and edges */
+.vo-ed { position: relative; flex: 1; min-height: 0; margin-top: 6px; }
+.vo #vo-text, #vo-marks { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 14px 24px; border: 0; border-radius: 0; background: none; resize: none;
+  overflow: hidden auto; scrollbar-gutter: stable; font: 400 17px/1.75 var(--font-sans); letter-spacing: normal; white-space: pre-wrap; overflow-wrap: break-word; }
+#vo-marks { overflow: hidden; color: transparent; pointer-events: none; }
+#vo-marks mark { border-radius: 5px; background: rgba(255, 122, 61, .2); box-shadow: 0 0 0 2px rgba(255, 122, 61, .2); color: transparent; }
+.vo-tags { display: flex; align-items: center; gap: 12px; padding: 10px 24px 0; font: 400 12px/1 var(--font-sans); color: var(--fg-3); }
+.vo-tags > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.vo-tags button { height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 15px; font: 400 12px/1 var(--font-mono); color: var(--fg-2); }
+.vo-tags button:hover { color: var(--fg); background: var(--raised); }
+.vo-go { display: flex; align-items: center; justify-content: flex-end; gap: 14px; padding: 14px 16px 16px; }
+.vo-count { font: 400 13px/1 var(--font-sans); color: var(--fg-3); font-variant-numeric: tabular-nums; }
+
+/* the voices, or what was spoken */
+.vo-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-inline-start: 1px solid var(--line); }
+.vo-seg { flex: none; display: flex; margin: 14px 14px 0; padding: 3px; border-radius: 19px; background: var(--bg); }
+.vo-seg button { flex: 1; height: 32px; border-radius: 16px; font: 500 14px/1 var(--font-sans); color: var(--fg-3); }
+.vo-seg button:hover { color: var(--fg); }
+.vo-seg button[aria-selected="true"] { background: var(--raised); color: var(--fg); }
+.vo-panel { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 14px; }
+.vo-hd { display: flex; align-items: center; gap: 12px; min-height: 32px; margin-bottom: 8px; }
+.vo h2, .vo-seed { font: 500 13px/1.3 var(--font-sans); color: var(--fg-2); }
+.vo h2 { flex: 1; }
+.vo-row { display: flex; align-items: center; gap: 2px; padding-inline-end: 6px; border-radius: 14px; }
+.vo-row + .vo-row { margin-top: 2px; }
+.vo-row:hover { background: var(--basalt-800); }
+.vo-row.on { background: var(--raised); }
+.vo-pick { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 3px 12px; padding: 10px; text-align: start; }
+.vo-pick .vo-orb { grid-row: span 2; }
+.vo-pick b { font: 500 14px/1.3 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vo-pick span:last-child { font: 400 12px/1.3 var(--font-sans); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vo-row.on .vo-pick span:last-child { color: var(--fg-2); }
+.vo-tool { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; color: var(--fg-3); }
+.vo-tool:hover { color: var(--fg); background: var(--basalt-500); }
+.vo-sure { flex: none; height: 32px; padding: 0 10px; border-radius: 16px; font: 500 13px/1 var(--font-sans); color: #F0708A; }
+.vo-sure:hover { background: var(--bg); }
+.vo-note { min-height: 20px; font: 400 13px/1.5 var(--font-sans); color: var(--fg-3); overflow-wrap: anywhere; }
+.vo-note.bad, .vo-st.bad { color: #F0708A; }
+.vo-panel > .vo-note { padding: 10px; }
+.vo-seed { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+.vo #vo-seed { width: 150px; padding: 6px 14px; border-radius: 16px; font: 400 13px/1.4 var(--font-mono); }
+.vo-new { display: grid; gap: 14px; margin-bottom: 14px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; }
 .vo-new label, .vo-lab { display: grid; gap: 6px; font: 500 13px/1.3 var(--font-sans); color: var(--fg-2); }
+.vo-new textarea { display: block; resize: vertical; }
 .vo-new small { font: 400 12px/1.5 var(--font-sans); color: var(--fg-3); }
 .vo-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .vo-btns .btn { position: relative; cursor: pointer; }
@@ -37,24 +76,32 @@ html[dir="rtl"] .vo-row.on { box-shadow: inset -2px 0 0 var(--accent); }
 .vo-btns input[type="file"] { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .vo-btns .btn:focus-within { outline: 1px solid var(--accent); outline-offset: 2px; }
 
-#vo-text { min-height: 150px; font-size: 16px; line-height: 1.6; }
-.vo-dir { display: grid; gap: 6px; margin-top: 12px; font: 400 13px/1.3 var(--font-sans); color: var(--fg-3); }
-.vo-go { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-top: 12px; }
-.vo-go label { display: flex; align-items: center; gap: 8px; font: 400 13px/1 var(--font-sans); color: var(--fg-3); }
-.vo #vo-seed { width: 130px; padding: 6px 10px; font: 400 13px/1.4 var(--font-mono); }
-.vo-as { min-width: 0; font: 400 13px/1.3 var(--font-sans); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vo-as b { font-weight: 500; color: var(--fg); }
-.vo-out { margin-top: 30px; }
-.vo-take { padding: 16px 0; border-top: 1px solid var(--line-soft); }
-.vo-th { display: flex; align-items: center; gap: 12px; min-height: 32px; }
-.vo-th b { flex: none; max-width: 50%; font: 500 14px/1.3 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vo-st { min-width: 0; font: 400 12px/1.4 var(--font-mono); color: var(--fg-3); font-variant-numeric: tabular-nums; }
-.vo-take p { margin: 2px 0 10px; font: 400 14px/1.6 var(--font-sans); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6.4em; overflow-y: auto; }
-.vo-play { display: flex; align-items: center; gap: 8px; }
-.vo-play audio { flex: 1; min-width: 0; }
-@media (max-width: 760px) {
-  .vo { display: block; }
-  .vo-side { padding: 16px 0 0; border: 0; overflow: visible; }
-  .vo-main { padding-top: 20px; overflow: visible; }
-  .vo input:not([type="file"]), .vo textarea, .vo #vo-seed { font-size: 16px; }   /* a smaller field makes iOS zoom in */
+.vo-take { margin-bottom: 10px; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); }
+.vo-th { display: flex; align-items: center; gap: 9px; min-height: 32px; }
+.vo-th .vo-orb { width: 22px; height: 22px; }
+.vo-th b { min-width: 0; font: 500 14px/1.3 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vo-st { display: block; font: 400 12px/1.4 var(--font-sans); color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.vo-take p { margin: 2px 0 8px; font: 400 13px/1.55 var(--font-sans); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6.2em; overflow-y: auto; }
+.vo-play { display: flex; align-items: center; gap: 10px; margin-top: 10px; direction: ltr; }
+.vo-pp { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--fg); color: var(--bg); }
+.vo-pp:hover { background: #fff; }
+.vo-pp .ic { width: 18px; height: 18px; fill: currentColor; }
+/* the bars are a mask over two colours that meet where the sound is; the slider over them is unseen */
+.vo-wave { position: relative; flex: 1; min-width: 0; height: 32px; border-radius: 4px; }
+.vo-wave i { position: absolute; inset: 0; background: linear-gradient(to right, var(--accent) var(--at, 0%), var(--basalt-500) var(--at, 0%)); -webkit-mask: var(--bars) 0 0 / 100% 100% no-repeat; mask: var(--bars) 0 0 / 100% 100% no-repeat; }
+.vo-wave input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.vo-wave:focus-within:has(:focus-visible) { outline: 1px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 860px) {
+  .vo { display: block; flex: none; }
+  .vo-ed { flex: none; height: 240px; }
+  .vo-side { border: 0; border-top: 1px solid var(--line); }
+  .vo-panel { overflow: visible; }
+  .vo-tags { padding: 10px 16px 0; }
+  .vo-tags > span { display: none; }
+  .vo input:not([type="file"]):not([type="range"]), .vo textarea, .vo #vo-seed { font-size: 16px; }   /* a smaller field makes iOS zoom in */
+}
+@media (max-width: 520px) {
+  .vo-top { flex-wrap: wrap; }
+  .vo-as { max-width: 100%; }
+  .vo #vo-direction { flex-basis: 100%; }
 }
