@@ -319,6 +319,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .rq-main h3:not(:first-child), .rq-side h3:not(:first-child) { margin-top: 24px; }
 .qnone { font: 400 var(--fs-meta)/1 var(--font-sans); color: var(--fg-3); padding: 2px 0; }
 .qsum { display: flex; gap: 24px; margin-bottom: 8px; font: 400 var(--fs-meta)/1 var(--font-mono); color: var(--fg-2); }
+td.say { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qsum b { color: var(--fg); font-weight: 500; }
 table { width: 100%; border-collapse: collapse; }
 th { padding: 6px 12px 8px 0; text-align: left; font: 400 var(--fs-meta)/1 var(--font-sans); color: var(--fg-3); white-space: nowrap; }
@@ -747,6 +748,7 @@ a.tot { color: inherit; text-decoration: none; }
 .mon-turn .role.err + div .txt { color: var(--err); }
 .mon-turn .role.tool + div .txt { font: 400 14px/1.7 var(--font-mono); color: var(--fg-2); }
 .mon-turn .role.tool.hot { color: var(--accent); }
+.mon-turn audio { display: block; width: 100%; max-width: 460px; }
 .mon-turn .more { margin-top: 8px; font: 500 13px/1 var(--font-sans); color: var(--fg-2); }
 .mon-turn .more:hover { color: var(--fg); }
 .mon-caret { display: inline-block; width: .5em; height: 1em; margin-left: 2px; vertical-align: -.12em; background: var(--accent); border-radius: 1px; }

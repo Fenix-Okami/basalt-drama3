@@ -3,7 +3,9 @@
    shell.js, which calls start() when the view is shown and stop() when it is hidden; the poll and the key handler run only between. */
 (globalThis.BTViews ??= {}).requests = (() => {
 const $ = s => document.querySelector(s);
-const VIEWS = () => [["read", BTI18N.t('monitor.read')], ["tools", BTI18N.t('monitor.tools')], ["input", BTI18N.t('monitor.request')], ["response", BTI18N.t('monitor.response')]];
+// a speech request has its text and its audio, no tools and no written reply
+const VIEWS = () => ALL().filter(([k]) => !(detail && detail.speech) || k === "read" || k === "input");
+const ALL = () => [["read", BTI18N.t('monitor.read')], ["tools", BTI18N.t('monitor.tools')], ["input", BTI18N.t('monitor.request')], ["response", BTI18N.t('monitor.response')]];
 const FOLD = 900;                      // turns longer than this many characters start folded
 const apiKey = () => BTLock.key();
 let active = false;                    // shown: the only time the poll runs
@@ -136,7 +138,37 @@ function turn(role, text, key, opts = {}) {
     ${fold ? `<button type="button" class="more" data-open="${key}">${esc(BTI18N.t('monitor.read.showAllChars', { n: int(text.length) }))}</button>` : ""}</div></div>`;
 }
 
+/* a speech request: the text, how and by whom it is spoken, and the audio */
+function speechView(d) {
+  const req = JSON.parse(d.input), voice = [].concat(req.voice || []).map(v => v.id || v).join(", ");
+  const key = name => `${d.id}:${name}`;
+  let h = req.instructions ? turn(BTI18N.t('monitor.read.direction'), req.instructions, key("how")) : "";
+  h += turn(BTI18N.t('requests.thText'), req.input, key("text"), { sub: voice });
+  if (d.input_truncated) h += `<p class="mon-note">${esc(BTI18N.t('monitor.read.cutShortNote'))}</p>`;
+  if (d.error) h += turn(BTI18N.t('monitor.error'), d.error.message, key("err"), { cls: "err", keep: true });
+  else h += `<div class="mon-turn"><div class="role${live(d) ? " hot" : ""}">${esc(live(d) ? BTI18N.stateLabel(d.state) : BTI18N.t('monitor.read.audio'))}</div><div>${d.audio ? `<audio controls data-audio="${esc(d.id)}"></audio>`
+    : live(d) ? "" : `<p class="mon-note">${esc(BTI18N.t('monitor.read.audioGone'))}</p>`}</div></div>`;
+  return `<div class="mon-tx">${h}</div>`;
+}
+/* the audio needs the key, which a player can't send: it is fetched and played from memory */
+let audioUrl = "";
+async function loadAudio() {
+  const player = $("#d-body audio");
+  if (audioUrl && !player) { URL.revokeObjectURL(audioUrl); audioUrl = ""; }
+  if (!player || player.dataset.asked) return;
+  player.dataset.asked = "1";
+  try {
+    const r = await fetch(`api/monitor/audio?id=${encodeURIComponent(player.dataset.audio)}`, { headers: headers() });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const sound = await r.blob();
+    if (!player.isConnected) return;
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    player.src = audioUrl = URL.createObjectURL(sound);
+  } catch (err) { drawFoot(err); }
+}
+
 function readView(d) {
+  if (d.speech) return speechView(d);
   const t = turns(d), c = counts(d), generating = d.state === "generating";
   let h = "";
   if (!t) h += `<p class="mon-note">${esc(BTI18N.t('monitor.read.bodyCutShort'))}</p>`;
@@ -209,7 +241,7 @@ function side(d) {
     + row(esc(BTI18N.t('monitor.detail.request')), esc(d.id));
 }
 
-function copyable(d) { return view === "input" ? d.input : view === "response" ? d.response : d.output || d.reasoning; }
+function copyable(d) { return view === "input" ? d.input : view === "response" ? d.response : d.speech ? JSON.parse(d.input).input : d.output || d.reasoning; }
 
 function drawDetail() {
   const d = detail;
@@ -217,8 +249,10 @@ function drawDetail() {
   if (!d) { set($("#empty"), records.length && !phone() ? esc(BTI18N.t('monitor.detail.pickARequest')) : ""); return; }
   set($("#d-kick"), [`<b>POST ${esc(d.path)}</b>`, esc(d.model), `${new Date(d.started_at * 1000).toLocaleDateString(BTI18N.tag, { day: "numeric", month: "short" })} ${clock(d.started_at)}`,
     `<span class="state" data-s="${esc(d.state)}">${esc(BTI18N.stateLabel(d.state))}</span>`].map(s => `<span>${s}</span>`).join(""));
-  set($("#mtabs"), VIEWS().map(([k, label]) => `<button type="button" role="tab" data-t="${k}" aria-selected="${k === view}">${esc(label)}${k === "tools" && d.tools?.length ? ` (${d.tools.length})` : ""}</button>`).join(""));
-  set($("#d-body"), view === "read" ? readView(d) : view === "tools" ? toolsView(d) : rawView(d));
+  const shown = VIEWS().some(([k]) => k === view) ? view : "read";
+  set($("#mtabs"), VIEWS().map(([k, label]) => `<button type="button" role="tab" data-t="${k}" aria-selected="${k === shown}">${esc(label)}${k === "tools" && d.tools?.length ? ` (${d.tools.length})` : ""}</button>`).join(""));
+  set($("#d-body"), shown === "read" ? readView(d) : shown === "tools" ? toolsView(d) : rawView(d));
+  loadAudio();
   set($("#d-colo"), esc(colophon(d)));
   set($("#d-side"), side(d));
 }
@@ -317,7 +351,7 @@ const onKey = e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); move(1); }
   else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); move(-1); }
-  else if (/^[1-4]$/.test(e.key)) { view = VIEWS()[+e.key - 1][0]; drawDetail(); }
+  else if (/^[1-4]$/.test(e.key) && VIEWS()[+e.key - 1]) { view = VIEWS()[+e.key - 1][0]; drawDetail(); }
   else if (e.key === "c" && detail) copy($("#copy"), copyable(detail) || "");
   else if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
   else if (e.key === "Escape") $("#read").classList.remove("open");

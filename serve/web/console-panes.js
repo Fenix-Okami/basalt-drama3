@@ -210,10 +210,11 @@ const mss = s => `${Math.floor(s / 60)}:${p2(Math.floor(s % 60))}`;
 function queuePane(live) {
   const q = live.queue || [], n = live.queued || 0;
   if (!n && !q.length) return `<div class="qnone">${esc(BTI18N.t('requests.queueEmpty'))}</div>`;
+  const said = q.some(r => r.text);      // texts to speak: the words, as their tokens are not counted yet
   const toks = q.reduce((t, r) => t + (num(r.prompt_tokens) ? r.prompt_tokens : 0), 0);
-  return `<div class="qsum"><span>${esc(BTI18N.t('requests.promptWaiting', { n: fmt(Math.max(n, q.length)) }))}</span><span>${esc(BTI18N.t('requests.tokToRead', { n: fmt(toks) }))}</span></div>`
-    + `<table><thead><tr><th>${esc(BTI18N.t('requests.thApi'))}</th><th class="r">${esc(BTI18N.t('requests.thPromptTok'))}</th><th class="r">${esc(BTI18N.t('requests.thWaiting'))}</th></tr></thead><tbody>`
-    + q.map(r => `<tr><td>${esc(API[r.api] || r.api || "-")}</td><td class="r">${num(r.prompt_tokens) ? fmt(r.prompt_tokens) : "-"}</td><td class="r">${mss(r.waited_s || 0)}</td></tr>`).join("")
+  return `<div class="qsum"><span>${esc(BTI18N.t('requests.promptWaiting', { n: fmt(Math.max(n, q.length)) }))}</span>${said ? "" : `<span>${esc(BTI18N.t('requests.tokToRead', { n: fmt(toks) }))}</span>`}</div>`
+    + `<table><thead><tr><th>${esc(BTI18N.t('requests.thApi'))}</th>${said ? `<th>${esc(BTI18N.t('requests.thText'))}</th>` : `<th class="r">${esc(BTI18N.t('requests.thPromptTok'))}</th>`}<th class="r">${esc(BTI18N.t('requests.thWaiting'))}</th></tr></thead><tbody>`
+    + q.map(r => `<tr><td>${esc(API[r.api] || r.api || "-")}</td>${said ? `<td class="say" dir="auto" title="${esc(r.text)}">${esc(r.text)}</td>` : `<td class="r">${num(r.prompt_tokens) ? fmt(r.prompt_tokens) : "-"}</td>`}<td class="r">${mss(r.waited_s || 0)}</td></tr>`).join("")
     + `</tbody></table>`;
 }
 // stacked columns, one per recent request, oldest first: prompt read (the uncached part) / generated, scaled to the largest
