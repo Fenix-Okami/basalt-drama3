@@ -15,6 +15,8 @@ from fish_speech.models.text2semantic.fish_omni.layers import ZeroCenteredRMSNor
 from fish_speech.models.text2semantic.fish_omni.tower import reference_candidates
 from src.models.qwen35 import drama3 as d
 
+REAL_PROMPT = d._prompt
+
 
 class RecoveryTest(unittest.TestCase):
     def setUp(self):
@@ -29,7 +31,7 @@ class RecoveryTest(unittest.TestCase):
         self.enterContext(patch.object(d, "_prompt", self.prompt))
         self.calls, self.history, self.script, self.on = [], [], [], []
 
-    def prompt(self, text, tokenizer, cfg, history, voices=()):
+    def prompt(self, text, tokenizer, cfg, history, voices=(), room=None):
         self.history.append((text, [s for s, _ in next(history.candidates())]))
         return self.rows(text)
 
@@ -146,8 +148,53 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.on, [0, 1, 1, 0, 0, 1, 1])
         self.assertEqual(self.history, [("B", ["A"]), ("One.", []), ("Two.", ["One."])])
 
+    def test_late_text_joins(self):
+        # A text that arrives while another one is spoken starts at the next frame. Only an idle model waits for one.
+        self.model.lines = 2
+        self.script = [(4, "eos", 1), (2, "eos", 2), (1, "eos", 3)]
+        spoken, asked = {}, []
+
+        def keep(name):
+            spoken[name] = yield from self.utterance(name)
+
+        answers = iter([keep("A"), None, None, keep("B"), None, keep("C"), None, None, None])
+
+        def following(wait):
+            asked.append(wait)
+            return next(answers)
+
+        d._run(self.model, following)
+        self.assertEqual({name: int(parts[0][0]) for name, parts in spoken.items()}, {"A": 1, "B": 2, "C": 3})
+        self.assertEqual(self.on, [0, 1, 1])
+        self.assertEqual(asked, [True, False, False, False, False, True, False, False, True])
+
+    def test_client_that_left(self):
+        # Its take ends at the next frame without a retry, and the other line goes on.
+        self.model.lines = 2
+        self.script = [(50, "length", 1), (3, "eos", 2)]
+        gone = iter([False, False, True, True])
+        out = d._speak(self.model, [self.utterance("One. Two.", "Next", limit=50, gone=lambda: next(gone)),
+                                    self.utterance("B")])
+        self.assertIsNone(out[0])
+        self.assertEqual(int(out[1][0][0]), 2)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_prompt_room(self):
+        # The history gives way before the text does.
+        history = d.Drama3History()
+        history.push("One", torch.zeros(10, 30))
+
+        def build(text, tokenizer, cfg, texts, codes, turns):
+            return torch.zeros(10 + 40 * len(turns), 11)
+
+        with patch.object(d, "build_drama3_prompt", build):
+            for room, size in ((50, 50), (49, 10)):
+                self.assertEqual(len(REAL_PROMPT("Two", None, None, history, (), room)), size)
+            with self.assertRaisesRegex(ValueError, "10 rows; at most 9"):
+                REAL_PROMPT("Two", None, None, history, (), 9)
+
     def test_room(self):
-        def prompt(text, tokenizer, cfg, history, voices):
+        def prompt(text, tokenizer, cfg, history, voices, room=None):
             return self.rows(text + "." * sum(len(s) + codes.size(1) for s, codes in next(history.candidates())))
 
         with patch.object(d, "_prompt", prompt):

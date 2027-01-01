@@ -370,25 +370,32 @@ class Model:
         self.backbone.step([take.line for take in takes], self._rows(torch.stack([take.frames[-1] for take in takes])))
 
 
-def _speak(model, utterances):
-    """Run the utterances, one on each line at a time, and return their audio in order."""
-    waiting, spoken = enumerate(utterances), {}
+def _run(model, following):
+    """Speak on all lines at the same time. A line that is done goes on with the utterance that `following(wait)` returns.
 
-    def queue():
-        for i, utterance in waiting:
-            spoken[i] = yield from utterance
-
-    queues = [queue() for _ in range(model.lines)]
+    `following` is asked for every free line before each frame and returns None when there is none now. It gets `wait`
+    while no line speaks. None ends the run then.
+    """
+    takes, utterances = [None] * model.lines, [None] * model.lines
 
     def begin(line):
-        take = next(queues[line], None)
-        if take:
-            take.line = line
-            model.read(take)
-        return take
+        while True:
+            if not utterances[line]:
+                utterances[line] = following(wait=not any(utterances))
+                if not utterances[line]:
+                    return None
+            take = next(utterances[line], None)
+            if take:
+                take.line = line
+                model.read(take)
+                return take
+            utterances[line] = None
 
-    takes = [begin(line) for line in range(model.lines)]
-    while live := [take for take in takes if take]:
+    while True:
+        takes = [take or begin(line) for line, take in enumerate(takes)]
+        live = [take for take in takes if take]
+        if not live:
+            return
         going = []
         for take, frame in zip(live, model.draw(live)):
             if take.add(frame, model.cfg.eos_token_id):
@@ -398,17 +405,32 @@ def _speak(model, utterances):
             print(f"Decoded {count} frames in {elapsed:.3f} s ({count / elapsed:.2f} frames/s)", flush=True)
             if model.watch:
                 model.watch.done(take)
-            takes[take.line] = begin(take.line)
+            takes[take.line] = None
         if going:
             model.feed(going)
+
+
+def _speak(model, utterances):
+    """Run the utterances, one on each line at a time, and return their audio in order."""
+    spoken = {}
+
+    def keep(i, utterance):
+        spoken[i] = yield from utterance
+
+    waiting = iter([keep(i, utterance) for i, utterance in enumerate(utterances)])
+    _run(model, lambda wait: next(waiting, None))
     return [spoken[i] for i in range(len(spoken))]
 
 
-def _prompt(chunk, tokenizer, cfg, history, voices=()):
+def _prompt(chunk, tokenizer, cfg, history, voices=(), room=DRAMA3_MAX_PROMPT_ROWS):
+    """A prompt of up to `room` rows, with as much of the history as fits."""
     texts, codes = zip(*voices) if voices else ((), ())
     for turns in history.candidates():
         try:
-            return build_drama3_prompt(chunk, tokenizer, cfg, texts, codes, turns)
+            rows = build_drama3_prompt(chunk, tokenizer, cfg, texts, codes, turns)
+            if len(rows) > room:
+                raise Drama3PromptTooLongError(f"prompt has {len(rows)} rows; at most {room}")
+            return rows
         except Drama3PromptTooLongError:
             if not turns:
                 raise
@@ -491,11 +513,12 @@ class _PauseCheck:
     """Decode a take while it is generated.
 
     `stream` receives each piece of the audio as PCM16 bytes. The caller sends the rest of an accepted take.
+    The take ends early when `gone` says that nobody waits for it.
     """
 
-    def __init__(self, codec, device, stream=None):
+    def __init__(self, codec, device, stream=None, gone=None):
         self.codec, self.device = codec, device
-        self.stream = stream
+        self.stream, self.gone = stream, gone
         self.stride = round(codec.sample_rate / codec.frame_length)
         self.rows = []
         self.parts = []
@@ -503,6 +526,8 @@ class _PauseCheck:
         self.sent = 0
 
     def observe(self, frame):
+        if self.gone and self.gone():
+            raise _Stalled
         self.count += 1
         self.rows.append(frame[1:])
         # The first pieces are short, so that a stream starts early.
@@ -518,8 +543,12 @@ class _PauseCheck:
                 raise _Stalled
 
 
-def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), stream=None):
-    """Yield the takes that speak the chunks, each to be run before the next one. Return the accepted audio."""
+def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), stream=None, gone=None,
+               room=DRAMA3_MAX_PROMPT_ROWS):
+    """Yield the takes that speak the chunks, each to be run before the next one. Return the accepted audio.
+
+    Return None once `gone` says that nobody waits for it.
+    """
     history = Drama3History()
     outputs = []
 
@@ -528,8 +557,8 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), s
 
     def attempt(text, random, prompt=None):
         if prompt is None:
-            prompt = _prompt(text, model.tokenizer, model.cfg, history, voices)
-        watch = _PauseCheck(codec, model.device, stream)
+            prompt = _prompt(text, model.tokenizer, model.cfg, history, voices, room)
+        watch = _PauseCheck(codec, model.device, stream, gone)
         take = _Take(prompt, limit, watch, random)
         yield take
         count = len(take.frames)
@@ -556,6 +585,8 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), s
     random = noise(seed)
     for i, chunk in enumerate(chunks):
         failed = yield from attempt(chunk, random, first if i == 0 else None)
+        if gone and gone():
+            return None
         if not failed:
             continue
         parts = _retry_parts(chunk)
@@ -565,7 +596,10 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), s
             retry = (seed + 2 * i + j) % (1 << 64)
             detail = f"{label} ({failed}), retry part {j}/{len(parts)}, seed {retry}"
             print(f"Retrying {detail}", file=sys.stderr, flush=True)
-            if error := (yield from attempt(part, noise(retry))):
+            error = yield from attempt(part, noise(retry))
+            if gone and gone():
+                return None
+            if error:
                 raise RuntimeError(f"{detail} stopped with {error}, no complete utterance")
     return outputs
 
@@ -581,13 +615,13 @@ def _settings(pack):
     return cfg, tokenizer
 
 
-def _job(text, cfg, tokenizer, voices=()):
+def _job(text, cfg, tokenizer, voices=(), room=DRAMA3_MAX_PROMPT_ROWS):
     validate_drama3_text(text, "text")
     # Give each new speaker a turn so an early EOS cannot skip another speaker's line.
     chunks = split_drama3_text(text, max_speakers=1)
     if not chunks:
         raise ValueError("no text after speaker tags")
-    return chunks, _prompt(chunks[0], tokenizer, cfg, Drama3History(), voices)
+    return chunks, _prompt(chunks[0], tokenizer, cfg, Drama3History(), voices, room)
 
 
 def _tower(pack, cfg, device):
@@ -702,15 +736,20 @@ def _player():
 
 
 class SpeechSession:
-    """A single in-process speaker. The context owns the model and codec until exit."""
+    """An in-process speaker. The context owns the model and codec until exit, for the thread that opened it.
 
-    def __init__(self, path, *, max_frames=DRAMA3_CHUNK_MAX_NEW_TOKENS, voices=(), cpu_experts=True):
+    `lines` texts can be spoken at the same time, with prompts of up to `room` rows. `watch` is a web console.
+    """
+
+    def __init__(self, path, *, max_frames=DRAMA3_CHUNK_MAX_NEW_TOKENS, voices=(), cpu_experts=True, lines=1,
+                 room=DRAMA3_MAX_PROMPT_ROWS, watch=None):
         if not 1 <= max_frames <= 2048:
             raise ValueError("expected 1 to 2048 frames per attempt")
         self.pack = ModelFile(str(Path(path).resolve()))
         self.limit = max_frames
         self.samples = tuple(voices)   # (audio path, transcript) pairs
         self.cpu_experts = cpu_experts
+        self.lines, self.room, self.watch = lines, room, watch
         self.model = self.codec = None
 
     @torch.inference_mode()
@@ -722,10 +761,21 @@ class SpeechSession:
         # Reserve the resident waveform decoder before Basalt budgets the expert layers.
         codec, self.voices = _codec(self.pack, self.device, self.limit, self.samples)
         _prompt("a", tokenizer, cfg, Drama3History(), self.voices)   # reject unusable voices before the backbone loads
-        self.model = Model(self.pack, cfg, tokenizer, DRAMA3_MAX_PROMPT_ROWS + self.limit, 1, self.device,
-                           bool(self.voices), self.cpu_experts)
+        self.model = Model(self.pack, cfg, tokenizer, self.room + self.limit, self.lines, self.device,
+                           bool(self.voices), self.cpu_experts, self.watch)
         self.codec = codec
         return self
+
+    def utterance(self, text, *, seed=42, voices=(), request=1, stream=None, gone=None):
+        """What `serve` speaks for a text. Each voice is a (transcript, codes) pair. ValueError if it can't be spoken."""
+        chunks, first = _job(text, self.model.cfg, self.model.tokenizer, voices, self.room)
+        return _utterance(self.model, self.codec, chunks, first, self.limit, seed, request, voices, stream, gone, self.room)
+
+    @torch.inference_mode()
+    def serve(self, following):
+        """Speak the utterances that `following(wait)` returns, up to `lines` together, until it waits and returns None."""
+        self.model.keep = True    # each line keeps the voices of its last text
+        _run(self.model, following)
 
     @torch.inference_mode()
     def speak(self, text, out, *, seed=42, stream=None):
@@ -735,8 +785,7 @@ class SpeechSession:
         out = Path(out)
         if out.exists():
             raise FileExistsError(out)
-        chunks, first = _job(text, self.model.cfg, self.model.tokenizer, self.voices)
-        utterance = _utterance(self.model, self.codec, chunks, first, self.limit, seed, voices=self.voices, stream=stream)
+        utterance = self.utterance(text, seed=seed, voices=self.voices, stream=stream)
         _write_batch(_speak(self.model, [utterance]), [out], self.codec.sample_rate, self.codec.frame_length)
 
     def __exit__(self, *exc):

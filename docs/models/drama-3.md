@@ -4,7 +4,7 @@ Built with Fish Audio.
 
 Fish Audio's text to speech model ([Hugging Face](https://huggingface.co/fishaudio/drama-3)): 35B parameters, about 3B active a
 token, up to 16 speakers in one text, voices from samples, 44.1 kHz mono. It runs offline on one Blackwell GPU through a command of its
-own or from Python. `basalt serve` and `basalt-bench` do not run it.
+own, an [HTTP server](#http-server) or from Python. `basalt serve` and `basalt-bench` do not run it.
 
 It has been built and run on one machine only: Windows 11, an RTX 5070 Ti (16 GB), a Ryzen 9 5900XT and 64 GB of RAM. Read the
 [limits](#limits) first if you plan to depend on it.
@@ -103,6 +103,39 @@ Run it in the Fish environment from the repository root. The model stays loaded 
 starts without history; pass a dialogue as one text. `voices`, `max_frames` and `cpu_experts` are set when the session opens. `stream`
 gets each piece as mono PCM16 bytes at 44,100 Hz, and generation waits until it returns. A session speaks one text at a time.
 
+### HTTP server
+
+```powershell
+& $py -m src.models.qwen35.drama3_server --model $pack
+```
+
+It listens on <http://127.0.0.1:8090>, where the [web console](#web-console) is too. `GET /health` says `"loaded": true` once it can speak;
+requests that come earlier wait. Ctrl+C stops it.
+
+```powershell
+curl.exe http://127.0.0.1:8090/v1/audio/speech -H "Content-Type: application/json" -d '{\"input\": \"Did you hear that?\"}' -o question.mp3
+```
+
+`POST /v1/audio/speech` takes the JSON of OpenAI's speech API and answers with the whole audio file:
+
+| Field | |
+| --- | --- |
+| `input` | The text, with speaker tags for a dialogue. Up to 1 MB with the rest of the request. |
+| `voice` | A saved voice's name, or a list with one for each speaker: `["anna", "ben"]` speaks `<\|speaker:0\|>` as anna. Without it, or with `default`, no sample is used. |
+| `response_format` | `mp3` (default), `wav` or `flac`, all 44.1 kHz mono. |
+| `seed` | Default 42. |
+
+- **Batching:** requests that arrive separately are spoken together, up to `--batch` of them (1, 2, 4 or 8, default 4), each with its own
+  voice and seed. A new one joins at the next frame while the others go on, and takes the place of the first that is done when all are
+  taken. The rest wait in order of arrival. A request whose client hangs up is dropped.
+- **Not supported:** streaming, `speed` and `instructions` are refused. `model` is not checked, as there is only one.
+- **Long prompts:** voices, history and text share 4,096 rows, which leaves about 80 s for the samples of one request. The others pause
+  while a new request's prompt is read, 0.2 s for a short text and 1 to 2 s for a voice that its place in the batch did not speak last.
+- **Failures:** a request that fails [twice](#failed-takes) gets a 500 and the others go on.
+- **Access:** only this computer, unless `--host 0.0.0.0` opens it to the network. Then set `--api-key` or `--api-key-file`; clients send the
+  key as `Authorization: Bearer KEY`.
+- **Other options:** `--port`, `--voices` (the folder of saved voices, default `voices`), `--max-frames` and `--no-cpu-experts`.
+
 ### Web console
 
 [`Console`](../../src/models/qwen35/drama3_console.py) shows a running model in Basalt's [web console](../console.md): the expert map
@@ -111,6 +144,25 @@ it, and `console.get(handler)` answers a server's GET requests.
 
 The map is read from the card once a second. Lines that speak together count as one use of an expert. If the map changes only once a
 second, the system asks for reduced motion: on Windows, turn on Settings > Accessibility > Visual effects > Animation effects.
+
+### Saved voices
+
+**Voices** in the top bar of the server's console (`/voices`) saves a voice under a name, from a sound file or the microphone and the
+exact words in it. Pick one, type a text and press Speak. What was spoken stays in the page until a reload, with its seed and a download.
+Without a seed each press gives a new take. Browsers allow the microphone only on this computer or over HTTPS.
+
+| Route | |
+| --- | --- |
+| `GET /v1/audio/voices` | The saved voices. |
+| `POST /v1/audio/voices` | Save one: `{"name": "anna", "text": "The exact words.", "audio": "<base64 of a WAV, FLAC or MP3>"}`, 1 to 60 s long and up to 30 MB in all. |
+| `GET /v1/audio/voices/{name}/sample` | Its recording, as WAV. |
+| `DELETE /v1/audio/voices/{name}` | Delete it for good. |
+
+- **Names** have up to 40 letters, digits, spaces or `.` `'` `-` `_`. Case makes no difference.
+- **The words** hold no speaker tags: a request's `voice` list says who speaks.
+- **Saving** took 8 to 14 s on the computer above. It encodes the sample on the processor, with several GB of RAM for that time, and takes
+  no VRAM. Speaking with a saved voice does not encode it again.
+- **On disk** each voice is a folder with its recording, words and codes, which can be copied to another server before it starts.
 
 ## Architecture
 
@@ -177,6 +229,9 @@ each row, from the first prompt to the last piece of sound, without loading the 
 | 4 | 5.6x | 1.5x | 100 |
 | 8 | 5.9x | 0.8x | 92 |
 
+The [HTTP server](#http-server) at its default of 4, with 87 experts a layer in VRAM: ten requests for texts of about 24 s, four at a time,
+ran at 4.9x together and 1.3x each, from the first request to the last answer. Four of them one at a time ran at 3.3x.
+
 The more texts run together, the slower each one is, prompt included. With 8, each one takes longer to make than to hear. The gain needs
 enough texts to keep the batch full.
 
@@ -206,11 +261,11 @@ ctest --test-dir build -C Release -R '^qwen35_drama3_' --no-tests=error --output
 - `qwen35_drama3_pack_test`: the speech sections and the geometry, on the processor.
 - `qwen35_drama3_session_test`: a known first code, and bitwise agreement of token ids, embeddings, single rows, long prompts and texts
   that run together, on host and CUDA buffers.
-- `qwen35_drama3_speech_test`: retries, the web console, the codebook decoder against Fish's code, whole WAV files, and a kept voice
-  against a fresh one in a batch.
+- `qwen35_drama3_speech_test`: retries, the web console, the HTTP server, the codebook decoder against Fish's code, whole WAV files, and
+  a kept voice against a fresh one in a batch.
 - `qwen35_moe_parity_test`: experts copied from RAM or computed by the processor against the same ones resident in VRAM.
 
-Without the two variables the first three are skipped. The retry and console tests alone need no pack:
+Without the two variables the first three are skipped. The retry, console and server tests alone need no pack:
 
 ```powershell
 & $py -B -m unittest discover -s tests/models/qwen35 -p "drama3_*.py"
