@@ -2,6 +2,7 @@
 #include "basalt/models/qwen35/drama3.h"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/cuda_cc.hpp"
+#include "basalt/core/expert_map.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/log.hpp"
@@ -21,6 +22,8 @@ constexpr int kHidden = 2048, kVocab = 252288, kEos = 248046, kStart = 248099, k
 // The final 8192 rows of the head include EOS and all semantic codes. The card holds no others.
 constexpr int kRows = 8192, kFirst = kVocab - kRows;
 static_assert(kFirst <= kEos && kStart + kCodes <= kVocab);
+
+static_assert(DRAMA3_MAP_CELLS == basalt::core::kExpertMapCells);
 
 thread_local char last_error[1024];
 
@@ -81,6 +84,9 @@ struct Drama3Session {
     std::vector<Line> lines;
     int line = 0, device = 0, context = 0;
     uint64_t rows = 0;
+    uint64_t turns = 0;              // times that the experts' scores decayed: rows, where lines that step together count once
+    std::vector<float> scores;       // the experts' at the last drama3_map, after `scored` turns
+    uint64_t scored = 0;
 };
 
 struct Drama3Tower {
@@ -178,6 +184,7 @@ int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool
         }
         line.pos = pos + n;
         h->rows += (uint64_t) n;
+        h->turns += (uint64_t) n;
     });
 }
 }  // namespace
@@ -252,6 +259,45 @@ extern "C" int drama3_step_lines_cuda(Drama3Session* h, const int32_t* lines, in
         check(basalt::dense::Session::feature_lines(decoders.data(), pos.data(), batch));
         for (int k = 0; k < n; ++k) h->lines[(size_t) lines[k]].pos = (int) pos[(size_t) k] + 1;
         h->rows += (uint64_t) n;
+        ++h->turns;
+    });
+}
+extern "C" int drama3_map(Drama3Session* h, Drama3Map* map) {
+    return checked([&] {
+        require(h && map, "missing session or map");
+        const basalt::core::OnDevice on(h->device);
+        auto& decoder = *h->lines[0].decoder;
+        *map = {};
+        map->rows = h->rows;
+        check(decoder.expert_use(map->copied, map->computed));
+        std::vector<uint8_t> pair_homes, homes;
+        std::vector<float> scores;
+        std::vector<uint32_t> routed;
+        int half_life = 0;
+        check(decoder.expert_scores(pair_homes, scores, half_life));
+        map->experts = !scores.empty();
+        if (map->experts) {
+            // A score is a pair's uses, each halved every half_life turns. Taking the last map's score off leaves the uses
+            // since, scaled from their decayed number to their number. Only a cell's sum is rounded to whole uses.
+            constexpr int kFine = 256;
+            const auto turns = (double) (h->turns - h->scored);
+            const double step = std::exp2(-1.0 / half_life), left = std::pow(step, turns);
+            const double scale = turns > 0 ? turns * (1 - step) / (1 - left) : 0;
+            h->scores.resize(scores.size());
+            std::vector<uint32_t> uses(scores.size());
+            for (size_t i = 0; i < uses.size(); ++i)
+                uses[i] = (uint32_t) std::lround(std::max(0.0, scores[i] - h->scores[i] * left) * scale * kFine);
+            map->total = (int64_t) scores.size();
+            basalt::core::expert_map_build(pair_homes, uses, homes, routed);
+            for (uint32_t& u : routed) u = (u + kFine / 2) / kFine;
+            h->scores = std::move(scores);
+            h->scored = h->turns;
+        } else {
+            require(decoder.weight_map(map->total, homes, routed), "the decoder does not know its layers' sizes");
+        }
+        map->cells = (int) homes.size();
+        std::copy(homes.begin(), homes.end(), map->homes);
+        std::copy(routed.begin(), routed.end(), map->uses);
     });
 }
 extern "C" void drama3_close(Drama3Session* h) {
