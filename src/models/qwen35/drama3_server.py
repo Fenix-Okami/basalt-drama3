@@ -299,7 +299,7 @@ def main():
     ap.add_argument("--voices", type=Path, default=Path("voices"), help="folder of saved voices (default: %(default)s)")
     ap.add_argument("--host", default="127.0.0.1",
                     help="address to listen on, 0.0.0.0 for the network (default: %(default)s)")
-    ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--api-key", default="", help="ask every client for this key")
     ap.add_argument("--api-key-file", help="read the key from the first line of a file")
     ap.add_argument("--batch", type=int, choices=(1, 2, 4, 8), default=4,
