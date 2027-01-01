@@ -238,7 +238,8 @@ class KeyTest(ServerTest):
         for headers, status in (({"Authorization": ""}, 401), ({"Authorization": "Bearer wrong"}, 401),
                                 ({"Authorization": "", "x-api-key": "secret"}, 400)):
             self.assertEqual(self.ask(body={}, headers=headers)[0], status)
-        self.assertEqual(self.ask("GET", "/health", headers={"Authorization": ""})[0], 200)
+        for path, status in (("/health", 200), ("/api-monitor", 404), ("/api/monitor", 401)):    # no console here: 404
+            self.assertEqual(self.ask("GET", path, headers={"Authorization": ""})[0], status)
         self.assertEqual(self.ask(path="/api/monitor/clear", body={}, headers={"Authorization": ""})[0], 401)
 
 

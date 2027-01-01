@@ -204,7 +204,7 @@ def make_handler(queue, console, voices, names, api_key, sample_rate=44100):
                 raise Refused(403, "this server does not answer to that host name")
             if api_key:
                 given = self.headers.get("Authorization", "").removeprefix("Bearer ") or self.headers.get("x-api-key", "")
-                open_page = self.command == "GET" and (path in ("/", "/voices", "/health")
+                open_page = self.command == "GET" and (path in ("/", "/api-monitor", "/voices", "/health")
                                                        or path.startswith(("/web/", "/fonts/")))
                 if not open_page and not key_matches(given.strip(), api_key):
                     raise Refused(401, "missing or wrong API key", code="invalid_api_key")
