@@ -84,6 +84,18 @@ class RecoveryTest(unittest.TestCase):
                                         ("Leave.", ["Start", "Wait."]), ("Next", ["Start", "Leave."])])
         self.assertEqual([c[1] for c in self.calls], [42, 42, 45, 46, 42])
 
+    def test_direction_on_every_chunk(self):
+        self.assertEqual(d._directed("Hi. [laughs]", ""), "Hi. [laughs]")
+        self.script = [(3, "eos", 1), (5, "length", 50), (2, "eos", 2), (3, "eos", 3)]
+        with patch.object(d, "split_drama3_text", lambda text, max_speakers: text.split("|| ")):
+            chunks, first = d._job("Start|| <|speaker:1|> Wait. Leave.", self.model.cfg, self.model.tokenizer,
+                                   direction="icy calm")
+        d._speak(self.model, [d._utterance(self.model, self.codec, chunks, first, 5, 42, direction="icy calm")])
+        start, left = "[icy calm] Start", "<|speaker:1|> [icy calm] Wait."
+        self.assertEqual(self.history, [(start, []), (f"{left} Leave.", [start]), (left, [start]),
+                                        ("<|speaker:1|> [icy calm] Leave.", [start, left])])
+        self.assertEqual(self.calls[0][0], start)
+
     def test_empty_eos_retries_once(self):
         self.script = [(0, "eos", 0), (2, "eos", 4)]
         self.run_chunks("Hello")

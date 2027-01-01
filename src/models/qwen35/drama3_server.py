@@ -31,6 +31,7 @@ BODY = 1 << 20             # bytes of a speech request
 CHUNK_ROWS = 320           # rows that the text of one chunk takes, at most in practice
 VOICE_ROWS = 1936          # about 80 s of samples and their words
 SPEAKERS = 16
+DIRECTION = 200            # characters that say how to speak, which every chunk repeats
 
 
 class Refused(Exception):
@@ -42,8 +43,8 @@ class Refused(Exception):
 class Request:
     """One text to speak. The thread of its connection waits for `done`."""
 
-    def __init__(self, text, voices, seed):
-        self.text, self.voices, self.seed = text, voices, seed
+    def __init__(self, text, voices, seed, direction=""):
+        self.text, self.voices, self.seed, self.direction = text, voices, seed, direction
         self.arrived = time.perf_counter()
         self.gone, self.done = threading.Event(), threading.Event()
         self.audio = None
@@ -55,7 +56,7 @@ class Request:
         try:
             try:
                 utterance = session.utterance(self.text, seed=self.seed, voices=self.voices, request=number,
-                                              gone=self.gone.is_set)
+                                              gone=self.gone.is_set, direction=self.direction)
             except ValueError as e:
                 raise Refused(400, str(e), "input") from None
             parts = yield from utterance
@@ -130,7 +131,7 @@ def _left(connection):
 
 
 def _options(body, voices):
-    """Check a request in the form of OpenAI's speech API. Return its text, voices, seed and format."""
+    """Check a request in the form of OpenAI's speech API. Return its text, voices, seed, direction and format."""
     try:
         data = json.loads(body)
     except ValueError:
@@ -150,11 +151,15 @@ def _options(body, voices):
         raise Refused(400, "seed must be a whole number from 0 to 2^63 - 1", "seed")
     if data.get("speed") not in (None, 1):
         raise Refused(400, "Drama 3 has no speed setting", "speed")
-    if data.get("instructions"):
-        raise Refused(400, "Drama 3 takes no instructions. Write cues such as [laughs] in the input", "instructions")
+    direction = data.get("instructions") or ""
+    if not isinstance(direction, str):
+        raise Refused(400, "instructions must be text", "instructions")
+    direction = " ".join(direction.split())
+    if len(direction) > DIRECTION or set(direction) & set("[]<>"):
+        raise Refused(400, f"instructions can have up to {DIRECTION} characters, without [ ] < >", "instructions")
     if data.get("stream") or data.get("stream_format") not in (None, "audio"):
         raise Refused(400, "speech is sent when it is complete, not as a stream", "stream")
-    return text, _voices(data.get("voice"), voices), seed, kind
+    return text, _voices(data.get("voice"), voices), seed, direction, kind
 
 
 def _voices(value, voices):
@@ -261,8 +266,8 @@ def make_handler(queue, console, voices, names, api_key, sample_rate=44100):
             return self.rfile.read(size)
 
         def speech(self):
-            text, spoken_by, seed, kind = _options(self.body(), voices)
-            request = Request(text, spoken_by, seed)
+            text, spoken_by, seed, direction, kind = _options(self.body(), voices)
+            request = Request(text, spoken_by, seed, direction)
             queue.put(request)
             try:
                 while not request.done.wait(.25):

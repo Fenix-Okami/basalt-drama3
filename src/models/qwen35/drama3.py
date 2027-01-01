@@ -543,8 +543,17 @@ class _PauseCheck:
                 raise _Stalled
 
 
+def _directed(chunk, direction):
+    """Fish's style prefix. It acts on one line only, so every chunk needs its own."""
+    if not direction:
+        return chunk
+    tag = SPEAKER_TAG_PATTERN.match(chunk)
+    speaker, text = (f"{tag[0]} ", chunk[tag.end():].lstrip()) if tag else ("", chunk)
+    return f"{speaker}[{direction}] {text}"
+
+
 def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), stream=None, gone=None,
-               room=DRAMA3_MAX_PROMPT_ROWS):
+               room=DRAMA3_MAX_PROMPT_ROWS, direction=""):
     """Yield the takes that speak the chunks, each to be run before the next one. Return the accepted audio.
 
     Return None once `gone` says that nobody waits for it.
@@ -556,6 +565,7 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), s
         return torch.Generator(model.device).manual_seed(seed)
 
     def attempt(text, random, prompt=None):
+        text = _directed(text, direction)
         if prompt is None:
             prompt = _prompt(text, model.tokenizer, model.cfg, history, voices, room)
         watch = _PauseCheck(codec, model.device, stream, gone)
@@ -615,13 +625,13 @@ def _settings(pack):
     return cfg, tokenizer
 
 
-def _job(text, cfg, tokenizer, voices=(), room=DRAMA3_MAX_PROMPT_ROWS):
+def _job(text, cfg, tokenizer, voices=(), room=DRAMA3_MAX_PROMPT_ROWS, direction=""):
     validate_drama3_text(text, "text")
     # Give each new speaker a turn so an early EOS cannot skip another speaker's line.
     chunks = split_drama3_text(text, max_speakers=1)
     if not chunks:
         raise ValueError("no text after speaker tags")
-    return chunks, _prompt(chunks[0], tokenizer, cfg, Drama3History(), voices, room)
+    return chunks, _prompt(_directed(chunks[0], direction), tokenizer, cfg, Drama3History(), voices, room)
 
 
 def _tower(pack, cfg, device):
@@ -766,10 +776,14 @@ class SpeechSession:
         self.codec = codec
         return self
 
-    def utterance(self, text, *, seed=42, voices=(), request=1, stream=None, gone=None):
-        """What `serve` speaks for a text. Each voice is a (transcript, codes) pair. ValueError if it can't be spoken."""
-        chunks, first = _job(text, self.model.cfg, self.model.tokenizer, voices, self.room)
-        return _utterance(self.model, self.codec, chunks, first, self.limit, seed, request, voices, stream, gone, self.room)
+    def utterance(self, text, *, seed=42, voices=(), request=1, stream=None, gone=None, direction=""):
+        """What `serve` speaks for a text. Each voice is a (transcript, codes) pair. ValueError if it can't be spoken.
+
+        `direction` says how to speak all of it, in a few words without brackets.
+        """
+        chunks, first = _job(text, self.model.cfg, self.model.tokenizer, voices, self.room, direction)
+        return _utterance(self.model, self.codec, chunks, first, self.limit, seed, request, voices, stream, gone, self.room,
+                          direction)
 
     @torch.inference_mode()
     def serve(self, following):

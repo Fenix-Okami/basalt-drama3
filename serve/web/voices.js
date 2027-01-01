@@ -176,13 +176,14 @@ async function save(e) {
 const playing = () => [...$("takes").querySelectorAll("audio")].some(a => !a.paused);
 async function speak() {
   const text = $("text").value.trim(), fixed = $("seed").value.trim();
+  const direction = $("direction").value.replace(/^[\s[]+|[\s\]]+$/g, "");        // the server writes the brackets
   if (!text) return $("text").focus();
   if (fixed && !/^\d{1,15}$/.test(fixed)) return $("seed").focus();
   const voice = picked, seed = fixed ? Number(fixed) : Math.floor(Math.random() * 1e6), stop = new AbortController(), since = Date.now();
   const li = document.createElement("li");
   li.className = "vo-take";
   li.innerHTML = `<div class="vo-th"><b dir="auto">${esc(voice || t('voices.own'))}</b><span class="vo-st" role="status"></span><span class="grow"></span>`
-    + `<button type="button" class="vo-tool" title="${esc(t('voices.remove'))}" aria-label="${esc(t('voices.remove'))}">${ICON.close}</button></div><p dir="auto">${esc(text)}</p>`;
+    + `<button type="button" class="vo-tool" title="${esc(t('voices.remove'))}" aria-label="${esc(t('voices.remove'))}">${ICON.close}</button></div><p dir="auto">${esc(direction ? `[${direction}] ${text}` : text)}</p>`;
   const status = li.querySelector(".vo-st");
   let url = "";
   const tick = () => { status.textContent = t('voices.speaking', { n: Math.floor((Date.now() - since) / 1000) }); };
@@ -191,7 +192,7 @@ async function speak() {
   tick();
   $("takes").prepend(li); none();
   try {
-    const body = { input: text, response_format: "wav", seed, ...(voice ? { voice } : {}) };
+    const body = { input: text, response_format: "wav", seed, ...(voice ? { voice } : {}), ...(direction ? { instructions: direction } : {}) };
     const blob = await (await ask("v1/audio/speech", { method: "POST", body: JSON.stringify(body), signal: stop.signal })).blob();
     if (stop.signal.aborted) return;
     const took = (Date.now() - since) / 1000;
@@ -230,6 +231,7 @@ function wire() {
   $("record").onclick = record;
   $("speak").onclick = speak;
   $("text").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); speak(); } };
+  $("direction").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); speak(); } };
   sample.onended = () => { silence(); draw(); };
   BTI18N.onChange(() => { draw(); drawRecord(); foot(); });
 }
