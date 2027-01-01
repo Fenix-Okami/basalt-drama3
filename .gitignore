@@ -11,6 +11,7 @@ __pycache__/
 /.venv/
 /models/
 /packs/
+/voices/
 /mtp/
 /.ccache/
 /data/profiles/qwen4exp-dq6k.prof

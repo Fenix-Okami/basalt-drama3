@@ -20,7 +20,9 @@ git diff 0ef033aee origin/full-history --stat
 | --- | --- |
 | Speech command and Python session | [drama3.py](../src/models/qwen35/drama3.py) |
 | Library `basalt-drama3`: C interface to the backbone and the codebook decoder | [drama3.h](../include/basalt/models/qwen35/drama3.h), `src/models/qwen35/drama3.cpp`, `drama3_tower.cu` |
+| HTTP speech endpoint whose requests share a batch | [drama3_server.py](../src/models/qwen35/drama3_server.py) |
 | Drama 3 in the web console: the page, its state stream and the expert map | [drama3_console.py](../src/models/qwen35/drama3_console.py), `drama3_map` in the library |
+| Saved voices: the folder, its routes and the console's Voices page | [drama3_voices.py](../src/models/qwen35/drama3_voices.py), `serve/web/voices.js` |
 | Converter for Fish's release | [checkpoint_drama3.py](../tools/convert/checkpoint_drama3.py) |
 | Rows of embeddings in, hidden rows and scores out, for a model that is not a chat model | `src/dense/forward_features.cpp` |
 | The processor's share of the missing experts | `src/dense/host_experts.cpp` |
