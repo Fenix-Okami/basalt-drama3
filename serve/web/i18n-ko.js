@@ -366,6 +366,7 @@ window.BASALT_LOCALES.ko = {
   "topbar.restart": "변경 사항을 적용하려면 다시 시작하세요",
   "topbar.share": "공유",
   "topbar.shareNeeds": "로드된 모델과 측정된 속도가 필요합니다",
+  "topbar.notForSpeech": "음성 모델에서는 사용할 수 없습니다",
   "topbar.bestSession": "이번 세션 최고",
   "topbar.bench": "벤치마크",
   "bench.title": "벤치마크",

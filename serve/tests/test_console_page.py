@@ -34,7 +34,7 @@ class PageContract(unittest.TestCase):
         return set(re.findall(rf"\b{var}\.([a-z_]+)", text))
 
     def test_the_top_level_fields(self):
-        top = self.reads("M") - {"slots", "models", "swap", "startup", "loaded_requests", "replicas"}   # /slots, and the router's
+        top = self.reads("M") - {"slots", "models", "swap", "startup", "loaded_requests", "replicas", "speech"}   # /slots, the router's, and a speech server's
         self.assertTrue({"live", "engine", "history", "requests", "best", "hardware", "totals", "conversation"} <= top)
         self.assertEqual(top - set(self.m), set())
 
@@ -548,6 +548,11 @@ vm.runInNewContext(fs.readFileSync(process.argv.slice(2).find(p => p.endsWith("a
   out.adapterNames = hdr.innerHTML.split('<span class="nm"><span>').slice(1).map(s => s.split("</span>")[0]);
   out.adapterBadges = hdr.innerHTML.split(/<div class="mi md\\b/).slice(1).map(s => (s.match(/<span class="ad[^"]*">adapter<\\/span>/) || [null])[0]);
   out.adapterSub = hdr.innerHTML.split(/<div class="mi md/).slice(1).map(s => s.startsWith(' sub"'));
+  // a speech model: what only a chat model can do is off, with the reason
+  BTBar.update({ live: idle, speech: true, engine: { model: "A" }, models: [{ id: "A", status: { value: "loaded" }, asleep: false }] });
+  out.speechRows = rowsOf(hdr.innerHTML);
+  click({ dd: "share" });
+  out.speechOff = [...hdr.innerHTML.matchAll(/data-act="(\\w+)"[^>]*?(?:aria-disabled="true"| disabled)[^>]*title="([^"]*)"/g)].map(m => m.slice(1));
   globalThis.out = out;
   })();`, Object.assign(ctx, { posts, copied }));
 ctx.done.then(() => process.stdout.write(JSON.stringify(ctx.out)), e => { console.error(e); process.exit(1); });
@@ -598,6 +603,10 @@ ctx.done.then(() => process.stdout.write(JSON.stringify(ctx.out)), e => { consol
         self.assertEqual(o["adapterNames"], ["A", "A pi", "B pi"])
         self.assertEqual(o["adapterBadges"], [None, '<span class="ad on">adapter</span>', '<span class="ad">adapter</span>'])
         self.assertEqual(o["adapterSub"], [False, True, True])
+        off = "Not available with a speech model"
+        self.assertEqual(o["speechRows"], [{"label": "A, Loaded", "icons": ["rcopy go", "unrow on off", "rsleep off"]}])
+        self.assertEqual(o["speechOff"], [["chat", f"Chat: {off}"], ["best", "Needs a loaded model with a measured speed"],
+                                          ["bench", off], ["config", f"Config: {off}"]])
 
 
 class ConsoleLayoutAndPricing(unittest.TestCase):

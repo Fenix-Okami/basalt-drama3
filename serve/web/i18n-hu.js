@@ -366,6 +366,7 @@ window.BASALT_LOCALES.hu = {
   "topbar.restart": "Indítsd újra a függőben lévő módosítások alkalmazásához",
   "topbar.share": "Megosztás",
   "topbar.shareNeeds": "Betöltött modell kell hozzá, mért sebességgel",
+  "topbar.notForSpeech": "Beszédmodellnél nem érhető el",
   "topbar.bestSession": "Legjobb ebben a munkamenetben",
   "topbar.bench": "Benchmark",
   "bench.title": "Benchmark",

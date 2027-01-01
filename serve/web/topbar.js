@@ -154,6 +154,9 @@ const BTBar = (function () {
   }
 
   const startupFailed = () => (M && M.startup && M.startup.failed) || [];
+  // what a speech model has no use for: its buttons are off, with this as their reason
+  const notForSpeech = () => M && M.speech ? t("topbar.notForSpeech") : "";
+
 
   // a model row's icon buttons, each orange (on) while its state holds, its tooltip the action a click takes: power (loaded:
   // Unload, which asks for its check first; else Load) and sleep (asleep: Wake up; else Sleep, off while not loaded). While the
@@ -162,17 +165,17 @@ const BTBar = (function () {
   // no power or sleep icon: it shares its base model's engine, so load, unload, sleep and wake act on the whole model.
   function rowView(m, v) {
     const st = m.status.value, loaded = st === "loaded", asleep = loaded && !!m.asleep, adapter = !!m.parent;
-    const pend = pending && pending.id === m.id ? pending.path : null, held = !!v.busy, busy = loaded && rowBusy(m, v.live || {});
-    const why = busy ? t("models.requestRunningOrQueued") : "";
+    const pend = pending && pending.id === m.id ? pending.path : null, held = !!v.busy || !!notForSpeech(), busy = loaded && rowBusy(m, v.live || {});
+    const why = notForSpeech() || (busy ? t("models.requestRunningOrQueued") : "");
     const word = (path, label) => pend === path ? ACT()[path][0] : label;
     const power = adapter ? null
       : loaded ? { act: "unrow", on: true, off: held || busy, title: why || word("v1/unload", t("topbar.unload")) }
       : { act: "rload", on: false, off: held || !(st === "unloaded" || (st === "failed" && !startupFailed().some(f => f.model === m.id))),
-          title: st === "loading" ? t("ui.loading") : word("v1/load", t("ui.load")) };
+          title: notForSpeech() || (st === "loading" ? t("ui.loading") : word("v1/load", t("ui.load"))) };
     // a model parked in RAM wakes through a load, which swaps it in beside the others
     const sleep = adapter ? null
       : asleep ? { act: "rwake", on: true, off: held || busy, title: why || (pend === "v1/load" || pend === "wake" ? ACT().wake[0] : t("topbar.wakeModel")) }
-      : { act: "rsleep", on: false, off: held || !loaded || busy, title: loaded ? why || word("sleep", t("topbar.sleepModel")) : t("topbar.sleepModel") };
+      : { act: "rsleep", on: false, off: held || !loaded || busy, title: loaded ? why || word("sleep", t("topbar.sleepModel")) : notForSpeech() || t("topbar.sleepModel") };
     return { power, sleep };
   }
 
@@ -267,7 +270,7 @@ const BTBar = (function () {
   function sharePop(v) {
     const can = !v.off && !v.none && !!shareData();
     return pp(" r sm", `<button type="button" class="mi" data-k="s:best" data-act="best"${can ? "" : ` disabled title="${esc(t("topbar.shareNeeds"))}"`}><span class="tx">${esc(t("topbar.bestSession"))}</span></button>`
-      + `<button type="button" class="mi" data-k="s:bench" data-act="bench"><span class="tx">${esc(t("topbar.bench"))}</span></button>`, t("topbar.share"));
+      + `<button type="button" class="mi" data-k="s:bench" data-act="bench"${notForSpeech() ? ` disabled title="${esc(notForSpeech())}"` : ""}><span class="tx">${esc(t("topbar.bench"))}</span></button>`, t("topbar.share"));
   }
   function markup() {
     if (locked && !M) return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a>${verTag()}<span class="locked">${esc(t("ui.locked"))}</span>`;
@@ -286,14 +289,16 @@ const BTBar = (function () {
     const speech = (M && M.speech) || page === "voices" ? `<a href="voices" data-view="voices"${cur("voices")}>${esc(t("topbar.voices"))}</a>` : "";
     // one of the bar's icons: `attrs` say what a press does, a menu of its own (`pop`) hangs under it
     const icon = (k, label, svg, attrs, cls = "") => `<button type="button" class="tb${cls}" data-k="${k}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${svg}</button>`;
+    const off = notForSpeech() && ` aria-disabled="true"`;
     const menu = (k, label, svg, pop) => `<div class="dd"${open === k ? " data-open" : ""}>${icon(k, label, svg, `data-dd="${k}" aria-haspopup="menu" aria-expanded="${open === k}"`)}${open === k ? pop(v) : ""}</div>`;
     const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
+    const [chatLabel, configLabel] = [t("topbar.chat"), t("cfg.title")].map(label => off ? `${label}: ${notForSpeech()}` : label);
     return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a>${verTag()}<span class="sep"></span>`
       + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a>${speech}</nav>`
       + `<span class="grow"></span><div class="dd model"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="sep"></span>`
-      + `<div class="tools">${icon("chat", t("topbar.chat"), ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
+      + `<div class="tools">${icon("chat", chatLabel, ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"${off}`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
       + (restart ? icon("restart", t("topbar.restart"), ICO.restart, 'data-act="config" aria-haspopup="dialog"', Date.now() - restart < 500 ? " rs in" : " rs") : "")
-      + `${icon("config", t("cfg.title"), ICO.cog, 'data-act="config" aria-haspopup="dialog"')}${menu("more", t("topbar.menu"), ICO.dots, morePop)}</div>`;
+      + `${icon("config", configLabel, ICO.cog, `data-act="config" aria-haspopup="dialog"${off}`)}${menu("more", t("topbar.menu"), ICO.dots, morePop)}</div>`;
   }
 
   function render() {

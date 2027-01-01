@@ -366,6 +366,7 @@ window.BASALT_LOCALES.tr = {
   "topbar.restart": "Bekleyen değişiklikleri uygulamak için yeniden başlat",
   "topbar.share": "Paylaş",
   "topbar.shareNeeds": "Ölçülmüş bir hıza sahip yüklenmiş bir model gerekir",
+  "topbar.notForSpeech": "Konuşma modeliyle kullanılamaz",
   "topbar.bestSession": "Bu oturumun en iyisi",
   "topbar.bench": "Benchmark",
   "bench.title": "Benchmark",

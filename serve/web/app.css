@@ -100,6 +100,7 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .top .tb { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 6px; color: var(--fg-2); }
 .top .tb:hover { color: var(--fg); background: var(--surface); }
 .top .tb[aria-expanded="true"] { color: var(--accent); }
+.top .tb[aria-disabled="true"], .top .tb[aria-disabled="true"]:hover { color: var(--fg-2); background: none; opacity: .4; cursor: default; }
 .top .tb .ic { width: 19px; height: 19px; stroke-width: 1.7; }
 .top .tb.rs, .top .tb.rs:hover { color: var(--warn); }   /* the config waits for a restart */
 .top .tb.rs.in { animation: rsin .4s ease; }
@@ -638,7 +639,8 @@ a.tot { color: inherit; text-decoration: none; }
 }
 
 /* ---------- pricing and totals: the dialog the totals line opens ---------- */
-.tot:hover, .tot:hover b { color: var(--fg); }
+.tot:disabled { cursor: default; }
+.tot:hover:not(:disabled), .tot:hover:not(:disabled) b { color: var(--fg); }
 .price { width: min(480px, calc(calc(100 * var(--vw)) - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--fg);
   box-shadow: 0 28px 72px rgba(0, 0, 0, .6); }
 .price::backdrop { background: rgba(8, 10, 12, .6); backdrop-filter: blur(3px); }

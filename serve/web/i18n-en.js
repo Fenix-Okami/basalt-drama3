@@ -366,6 +366,7 @@ window.BASALT_LOCALES.en = {
   "topbar.restart": "Restart to apply pending changes",
   "topbar.share": "Share",
   "topbar.shareNeeds": "Needs a loaded model with a measured speed",
+  "topbar.notForSpeech": "Not available with a speech model",
   "topbar.bestSession": "Best this session",
   "topbar.bench": "Benchmark",
   "bench.title": "Benchmark",
