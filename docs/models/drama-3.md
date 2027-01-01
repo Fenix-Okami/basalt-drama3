@@ -4,7 +4,7 @@ Built with Fish Audio.
 
 Fish Audio's text to speech model ([Hugging Face](https://huggingface.co/fishaudio/drama-3)): 35B parameters, about 3B active a
 token, up to 16 speakers in one text, voices from samples, 44.1 kHz mono. It runs offline on one Blackwell GPU through a command of its
-own or from Python. `basalt serve`, the web console and `basalt-bench` do not run it.
+own or from Python. `basalt serve` and `basalt-bench` do not run it.
 
 It has been built and run on one machine only: Windows 11, an RTX 5070 Ti (16 GB), a Ryzen 9 5900XT and 64 GB of RAM. Read the
 [limits](#limits) first if you plan to depend on it.
@@ -103,6 +103,15 @@ Run it in the Fish environment from the repository root. The model stays loaded 
 starts without history; pass a dialogue as one text. `voices`, `max_frames` and `cpu_experts` are set when the session opens. `stream`
 gets each piece as mono PCM16 bytes at 44,100 Hz, and generation waits until it returns. A session speaks one text at a time.
 
+### Web console
+
+[`Console`](../../src/models/qwen35/drama3_console.py) shows a running model in Basalt's [web console](../console.md): the expert map
+lights the experts that the speech uses, and a frame counts as a token in the speeds. `Model(..., watch=console)` reports to
+it, and `console.get(handler)` answers a server's GET requests.
+
+The map is read from the card once a second. Lines that speak together count as one use of an expert. If the map changes only once a
+second, the system asks for reduced motion: on Windows, turn on Settings > Accessibility > Visual effects > Animation effects.
+
 ## Architecture
 
 - **Backbone:** the `qwen35moe` stack of [Qwen3.6-35B-A3B](qwen36-35b-a3b.md): 40 layers (30 gated delta-net, 10 gated attention), width
@@ -197,12 +206,12 @@ ctest --test-dir build -C Release -R '^qwen35_drama3_' --no-tests=error --output
 - `qwen35_drama3_pack_test`: the speech sections and the geometry, on the processor.
 - `qwen35_drama3_session_test`: a known first code, and bitwise agreement of token ids, embeddings, single rows, long prompts and texts
   that run together, on host and CUDA buffers.
-- `qwen35_drama3_speech_test`: retries, the codebook decoder against Fish's code, whole WAV files, and a kept voice
+- `qwen35_drama3_speech_test`: retries, the web console, the codebook decoder against Fish's code, whole WAV files, and a kept voice
   against a fresh one in a batch.
 - `qwen35_moe_parity_test`: experts copied from RAM or computed by the processor against the same ones resident in VRAM.
 
-Without the two variables the first three are skipped. The retry tests alone need no pack:
+Without the two variables the first three are skipped. The retry and console tests alone need no pack:
 
 ```powershell
-& $py -B -m unittest discover -s tests/models/qwen35 -p drama3_reliability.py
+& $py -B -m unittest discover -s tests/models/qwen35 -p "drama3_*.py"
 ```

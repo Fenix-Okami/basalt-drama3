@@ -20,6 +20,7 @@ git diff 0ef033aee origin/full-history --stat
 | --- | --- |
 | Speech command and Python session | [drama3.py](../src/models/qwen35/drama3.py) |
 | Library `basalt-drama3`: C interface to the backbone and the codebook decoder | [drama3.h](../include/basalt/models/qwen35/drama3.h), `src/models/qwen35/drama3.cpp`, `drama3_tower.cu` |
+| Drama 3 in the web console: the page, its state stream and the expert map | [drama3_console.py](../src/models/qwen35/drama3_console.py), `drama3_map` in the library |
 | Converter for Fish's release | [checkpoint_drama3.py](../tools/convert/checkpoint_drama3.py) |
 | Rows of embeddings in, hidden rows and scores out, for a model that is not a chat model | `src/dense/forward_features.cpp` |
 | The processor's share of the missing experts | `src/dense/host_experts.cpp` |
@@ -48,8 +49,9 @@ On Windows 11 with an RTX 5070 Ti:
 - The source checks `check_file_lines`, `check_heavy_headers`, `check_stderr_logging`, `check_model_layering`, `check_cu_includes`,
   `check_platform_boundary` and `check_changelog`.
 
-Not checked: a default build with all models, any other Basalt model, the server and web console, Linux, Arm64, and the source checks
-that need `objdump` or a Ninja build. GitHub Actions is turned off in this repository. For anything but Drama 3, use Basalt itself.
+Not checked: a default build with all models, any other Basalt model, the server and web console with one, Linux, Arm64, and the source
+checks that need `objdump` or a Ninja build. GitHub Actions is turned off in this repository. For anything but Drama 3, use Basalt
+itself.
 
 ## Origins
 
