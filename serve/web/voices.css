@@ -91,6 +91,12 @@ html[dir="rtl"] .vo-as { padding: 0 6px 0 14px; }
 .vo-wave i { position: absolute; inset: 0; background: linear-gradient(to right, var(--accent) var(--at, 0%), var(--basalt-500) var(--at, 0%)); -webkit-mask: var(--bars) 0 0 / 100% 100% no-repeat; mask: var(--bars) 0 0 / 100% 100% no-repeat; }
 .vo-wave input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .vo-wave:focus-within:has(:focus-visible) { outline: 1px solid var(--accent); outline-offset: 2px; }
+.vo-tip { margin-bottom: 22px; }
+.vo-tip h3 { font: 600 14px/1.4 var(--font-sans); }
+.vo-tip p { margin: 3px 0 10px; font: 400 13px/1.55 var(--font-sans); color: var(--fg-2); }
+.vo-eg { display: grid; justify-items: start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); font: 400 13px/1.7 var(--font-sans); overflow-wrap: anywhere; }
+.vo-eg small { font: inherit; color: var(--fg-3); }
+.vo-eg mark { padding: 2px 4px; border-radius: 5px; background: rgba(255, 122, 61, .2); font: 400 12px/1 var(--font-mono); color: inherit; }
 @media (max-width: 860px) {
   .vo { display: block; flex: none; }
   .vo-ed { flex: none; height: 240px; }

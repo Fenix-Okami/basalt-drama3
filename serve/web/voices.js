@@ -40,8 +40,9 @@ function orb(name) {
   for (const c of name.toLowerCase()) h = (h * 31 + c.codePointAt(0)) % 360;
   return `<span class="vo-orb${name ? "" : " own"}" style="--h:${h}" aria-hidden="true"></span>`;
 }
+const TABS = ["settings", "history", "guide"];
 function tab(name) {
-  for (const x of ["settings", "history"]) {
+  for (const x of TABS) {
     $(x).hidden = x !== name;
     $(`tab-${x}`).setAttribute("aria-selected", x === name);
     $(`tab-${x}`).tabIndex = x === name ? 0 : -1;
@@ -191,11 +192,14 @@ async function save(e) {
 }
 
 /* ---------- the text ---------- */
-function drawText() {
-  const text = $("text").value;
+function marked(text) {
   let html = "", from = 0;
   for (const m of text.matchAll(CUE)) { html += `${esc(text.slice(from, m.index))}<mark>${esc(m[0])}</mark>`; from = m.index + m[0].length; }
-  $("marks").innerHTML = `${html}${esc(text.slice(from))}\n`;
+  return html + esc(text.slice(from));
+}
+function drawText() {
+  const text = $("text").value;
+  $("marks").innerHTML = `${marked(text)}\n`;
   $("marks").scrollTop = $("text").scrollTop;
   $("count").textContent = t('voices.chars', { n: BTI18N.num([...text].length) });
 }
@@ -203,16 +207,41 @@ function drawTags() {
   $("tags").innerHTML = SOUNDS.map(x => `<button type="button" data-sound="${x}">[${x}]</button>`).join("")
     + WORDS.map(x => `<button type="button" data-words="${x}" title="${esc(t('voices.tagWords'))}">&lt;${x}&gt;</button>`).join("");
 }
+// over the selection; execCommand keeps the field's undo, which setting the value would clear
+function put(text) {
+  const box = $("text");
+  box.focus();
+  if (!document.execCommand("insertText", false, text)) { box.setRangeText(text, box.selectionStart, box.selectionEnd, "end"); drawText(); }
+}
 function addTag(e) {
   const b = e.target.closest("button"), box = $("text");
   if (!b) return;
   const { selectionStart: from, selectionEnd: to, value } = box, { sound, words } = b.dataset;
   const gap = from && !/\s/.test(value[from - 1]) ? " " : "", inside = value.slice(from, to);
-  // execCommand keeps the field's undo, which setting the value would clear
-  const put = text => { box.focus(); if (!document.execCommand("insertText", false, text)) { box.setRangeText(text, box.selectionStart, box.selectionEnd, "end"); drawText(); } };
   if (sound) { box.setSelectionRange(from, from); return put(`${gap}[${sound}]${/^\s/.test(value.slice(from)) ? "" : " "}`); }
   put(`${inside ? "" : gap}<${words}>${inside}</${words}>`);
   if (!inside) box.setSelectionRange(box.selectionEnd - words.length - 3, box.selectionEnd - words.length - 3);
+}
+
+/* ---------- the guide ---------- */
+const examples = () => [
+  ["Whole", t('voices.egWhole'), t('voices.egWholeHow')],
+  ["Spot", t('voices.egSpot', { sighs: "[sighs]", laughs: "[laughs]" })],
+  ["Words", t('voices.egWords', { from: "<whisper>", to: "</whisper>" })],
+  ["Own", `[${t('voices.egOwnHow')}] ${t('voices.egOwn')}`]];
+function drawGuide() {
+  const tip = (title, text, rest = "") => `<section class="vo-tip"><h3>${esc(title)}</h3><p>${esc(text)}</p>${rest}</section>`;
+  $("guide").innerHTML = examples().map(([name, text, how], i) => tip(t(`voices.on${name}`), t(`voices.on${name}Text`, { tag: "<whisper>" }),
+    `<div class="vo-eg">${how ? `<small dir="auto">${esc(t('voices.onHow', { how }))}</small>` : ""}<span dir="auto">${marked(text)}</span>`
+    + `<button type="button" class="btn q sm" data-example="${i}">${esc(t('voices.try'))}</button></div>`)).join("")
+    + tip(t('voices.settings'), t('voices.onSettings')) + tip(t('voices.history'), t('voices.onHistory'));
+}
+function tryExample(e) {
+  const b = e.target.closest("[data-example]");
+  if (!b) return;
+  const [, text, how] = examples()[b.dataset.example];
+  $("text").select(); put(text);
+  $("direction").value = how || "";
 }
 
 /* ---------- speaking ---------- */
@@ -304,16 +333,21 @@ function wire() {
   $("text").oninput = drawText;
   $("text").onscroll = () => { $("marks").scrollTop = $("text").scrollTop; };
   $("tags").onclick = addTag;
-  for (const x of ["settings", "history"]) {
+  TABS.forEach((x, i) => {
     $(`tab-${x}`).onclick = () => tab(x);
-    $(`tab-${x}`).onkeydown = e => { if (/^Arrow(Left|Right)$/.test(e.key)) { const y = x === "settings" ? "history" : "settings"; tab(y); $(`tab-${y}`).focus(); } };
-  }
+    $(`tab-${x}`).onkeydown = e => {
+      if (!/^Arrow(Left|Right)$/.test(e.key)) return;
+      const next = (e.key === "ArrowRight") === (document.documentElement.dir !== "rtl") ? 1 : TABS.length - 1, y = TABS[(i + next) % TABS.length];
+      tab(y); $(`tab-${y}`).focus();
+    };
+  });
+  $("guide").onclick = tryExample;
   $("as").onclick = () => { tab("settings"); $("list").querySelector('[aria-pressed="true"]').focus(); };
   $("text").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); speak(); } };
   $("direction").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); speak(); } };
   sample.onended = () => { silence(); draw(); };
-  BTI18N.onChange(() => { draw(); drawRecord(); drawText(); drawTags(); foot(); });
-  tab("settings"); drawText(); drawTags();
+  BTI18N.onChange(() => { draw(); drawRecord(); drawText(); drawTags(); drawGuide(); foot(); });
+  tab("settings"); drawText(); drawTags(); drawGuide();
 }
 function start() { if (!wired) wire(); draw(); drawRecord(); none(); foot(); load(); }
 function stop() { silence(); }
