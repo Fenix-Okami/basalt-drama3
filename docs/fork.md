@@ -4,15 +4,15 @@ basalt-drama3 is [Basalt](https://github.com/jesdga95/basalt) at commit
 [`0ef033aee`](https://github.com/jesdga95/basalt/commit/0ef033aee), shortly after 0.12.0, with speech synthesis by
 [Fish Audio Drama 3](models/drama-3.md) added. No model of Basalt is removed.
 
-Two branches hold the same files. `main` starts from one commit with all of Basalt's files. `full-history` keeps every Basalt commit
-and its author, so who wrote a line of Basalt is found there, and so are the revisions these pages name. Every change of this fork is a
-commit that can be read by itself:
+`main` keeps every Basalt commit and its author. Every change of this fork is a commit on top that can be read by itself:
 
 ```sh
-git fetch origin full-history
-git log 0ef033aee..origin/full-history
-git diff 0ef033aee origin/full-history --stat
+git log 0ef033aee..origin/main
+git diff 0ef033aee origin/main --stat
 ```
+
+Until 2027-01-01 `main` started from one commit with all of Basalt's files. That version is kept as `main-snapshot` and gets no updates.
+A clone of it can't pull the new `main`: clone again.
 
 ## Added
 
@@ -69,17 +69,11 @@ itself.
 ```sh
 git remote add upstream https://github.com/jesdga95/basalt.git
 git fetch upstream main
-git switch full-history
+git switch main
 git merge upstream/main
 ```
 
 Conflicts are most likely in the README, `src/dense` and `src/models/qwen35`. Then rebuild and run the [Drama 3 tests](models/drama-3.md#test)
-and the parity tests, and update the commit at the top of this page. Merge only into `full-history`, then give `main` the same files:
+and the parity tests, and update the commit at the top of this page.
 
-```sh
-git switch main
-git restore --source=full-history --staged --worktree .
-git commit -m "basalt: take in upstream <commit>"
-```
-
-A change to the fork itself goes to `main` and is cherry-picked to `full-history`.
+Don't use **Sync fork** on GitHub for this. Its update skips the tests, and it can offer to discard the fork's commits.
