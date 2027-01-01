@@ -342,6 +342,8 @@ window.BASALT_LOCALES.hu = {
   "voices.seconds": "{n} mp",
   "voices.text": "Felolvasandó szöveg",
   "voices.placeholder": "Írd be, mit mondjon a hang",
+  "voices.direction": "Instrukció (nem kötelező)",
+  "voices.directionHint": "Hogyan hangozzon, például: jeges nyugalom, mintha már elfogadtad volna",
   "voices.speak": "Beszéd",
   "voices.as": "Hang:",
   "voices.seed": "Mag",

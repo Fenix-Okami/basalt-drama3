@@ -342,6 +342,8 @@ window.BASALT_LOCALES.it = {
   "voices.seconds": "{n} s",
   "voices.text": "Testo da pronunciare",
   "voices.placeholder": "Scrivi che cosa deve dire la voce",
+  "voices.direction": "Regia (facoltativa)",
+  "voices.directionHint": "Come dirlo, ad esempio: calma gelida, come se l'avessi già accettato",
   "voices.speak": "Parla",
   "voices.as": "Voce:",
   "voices.seed": "Seme",

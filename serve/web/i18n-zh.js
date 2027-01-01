@@ -342,6 +342,8 @@ window.BASALT_LOCALES.zh = {
   "voices.seconds": "{n} 秒",
   "voices.text": "要朗读的文本",
   "voices.placeholder": "输入要让声音说的话",
+  "voices.direction": "表演指示（可选）",
+  "voices.directionHint": "怎么说，例如：冰冷平静，仿佛早已接受",
   "voices.speak": "朗读",
   "voices.as": "声音：",
   "voices.seed": "种子",

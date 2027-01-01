@@ -342,6 +342,8 @@ window.BASALT_LOCALES.en = {
   "voices.seconds": "{n} s",
   "voices.text": "Text to speak",
   "voices.placeholder": "Type what the voice should say",
+  "voices.direction": "Direction (optional)",
+  "voices.directionHint": "How to say it, such as: icy calm, as if you already accepted it",
   "voices.speak": "Speak",
   "voices.as": "Voice:",
   "voices.seed": "Seed",

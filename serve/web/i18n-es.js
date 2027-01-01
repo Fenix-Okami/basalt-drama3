@@ -342,6 +342,8 @@ window.BASALT_LOCALES.es = {
   "voices.seconds": "{n} s",
   "voices.text": "Texto para leer",
   "voices.placeholder": "Escribe lo que debe decir la voz",
+  "voices.direction": "Dirección (opcional)",
+  "voices.directionHint": "Cómo decirlo, por ejemplo: calma gélida, como si ya lo hubieras aceptado",
   "voices.speak": "Hablar",
   "voices.as": "Voz:",
   "voices.seed": "Semilla",
