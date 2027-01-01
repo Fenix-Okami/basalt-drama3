@@ -1,6 +1,7 @@
 /* ---------- the Voices page (voices.js): one surface with the text on the left, and the voices or what was spoken on the right.
    The layout follows Fish Audio's text to speech page, whose model this is, in the console's own colours ---------- */
-.vo { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 372px; margin: 16px 0; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); overflow: hidden; }
+/* as high as the window also where the console's page scrolls (app.css, smaller windows), so that each side scrolls on its own */
+.vo { flex: none; height: max(480px, calc(100 * var(--vh) - var(--bar) - var(--foot) - 33px)); display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) 372px; margin: 16px 0; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); overflow: hidden; }
 .vo ul { list-style: none; margin: 0; padding: 0; }
 .vo input:not([type="file"]):not([type="range"]), .vo textarea { width: 100%; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font: 400 14px/1.5 var(--font-sans); color: var(--fg); }
 .vo input:focus, .vo textarea:focus { outline: none; border-color: var(--basalt-500); }
@@ -98,7 +99,7 @@ html[dir="rtl"] .vo-as { padding: 0 6px 0 14px; }
 .vo-eg small { font: inherit; color: var(--fg-3); }
 .vo-eg mark { padding: 2px 4px; border-radius: 5px; background: rgba(255, 122, 61, .2); font: 400 12px/1 var(--font-mono); color: inherit; }
 @media (max-width: 860px) {
-  .vo { display: block; flex: none; }
+  .vo { display: block; height: auto; }
   .vo-ed { flex: none; height: 240px; }
   .vo-side { border: 0; border-top: 1px solid var(--line); }
   .vo-panel { overflow: visible; }
