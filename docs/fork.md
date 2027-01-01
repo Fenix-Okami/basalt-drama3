@@ -1,14 +1,14 @@
 # What this fork changes
 
 basalt-drama3 is [Basalt](https://github.com/jesdga95/basalt) at commit
-[`0ef033aee`](https://github.com/jesdga95/basalt/commit/0ef033aee), shortly after 0.12.0, with speech synthesis by
+[`f06297c55`](https://github.com/jesdga95/basalt/commit/f06297c55) of 2027-01-01, after 0.12.0, with speech synthesis by
 [Fish Audio Drama 3](models/drama-3.md) added. No model of Basalt is removed.
 
 `main` keeps every Basalt commit and its author. Every change of this fork is a commit on top that can be read by itself:
 
 ```sh
-git log 0ef033aee..origin/main
-git diff 0ef033aee origin/main --stat
+git log f06297c55..origin/main
+git diff f06297c55 origin/main --stat
 ```
 
 Until 2027-01-01 `main` started from one commit with all of Basalt's files. That version is kept as `main-snapshot` and gets no updates.
@@ -46,8 +46,11 @@ These reach beyond Drama 3 and are in every build that has the model named:
 
 On Windows 11 with an RTX 5070 Ti:
 
-- The build of `qwen35moe` with the Drama 3 library, its three test programs, the routed expert and split plan tests, and the converter's
-  test suite.
+- The build of `qwen35moe` with the Drama 3 library, its three test programs, the routed expert test on the Drama 3 pack, and the engine
+  tests that build holds, on the processor and on one GPU. Tests that need another pack or a second GPU were skipped.
+- The Python tests of the server, the converter and the tools, and the tests of the web console. Six Python tests fail on that computer,
+  the same six as in Basalt at the commit above.
+- After taking in that commit: 22 takes with `--no-cpu-experts` are the same to the last bit as before, at the same speed.
 - The source checks `check_file_lines`, `check_heavy_headers`, `check_stderr_logging`, `check_model_layering`, `check_cu_includes`,
   `check_platform_boundary` and `check_changelog`.
 
