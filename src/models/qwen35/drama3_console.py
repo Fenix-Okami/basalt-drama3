@@ -216,6 +216,12 @@ class Console:
                      "timings": {"cache_n": r["reused"], "prompt_ms": r["prompt_ms"],
                                  "predicted_per_second": r["decode_tok_s"]}} for r in self.requests]
 
+    def clear(self):
+        """Forget the finished takes. Returns the answer to POST /api/monitor/clear."""
+        with self.lock:
+            self.requests.clear()
+        return {"remaining": 0}
+
     def get(self, handler):
         """Answer a GET request for the page, its files or its streams. Return False for any other path."""
         url = urlsplit(handler.path)

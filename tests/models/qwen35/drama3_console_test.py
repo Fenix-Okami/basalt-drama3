@@ -107,6 +107,7 @@ class ConsoleTest(unittest.TestCase):
             listed = json.load(reply)["requests"]
         with self.get("/api/monitor?id=r_0001") as reply:
             self.assertEqual([json.load(reply)], listed)
+        self.assertEqual((self.console.clear(), self.console._state()["requests"]), ({"remaining": 0}, []))
 
     def test_map_moves_while_speaking(self):
         self.console.ready(1, 4096)
