@@ -405,7 +405,7 @@ static inline void moe_apply(Model& m, const Layer& L, uint16_t* resid, const fl
             if (shares) kernels::moe::share_experts(ms.idx, n * K, x, n * H, kept, ms.copies, ms.host, s);
             else if (L.n_slots > 0) kernels::moe::keep_experts(ms.idx, n * K, kept, ms.copies, s);
             kernels::moe_plan(ms.idx, n, K, E, L.expert_blobs, ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, s);
-            const kernels::moe::TilePlan tp{ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, n * K};
+            const kernels::moe::TilePlan tp{ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, n * K, false, n};
             kernels::moe::gate_up_tile(ex, tp, x, n, ms.xh, ms.h16, s);
             kernels::moe::down_tile(ex, tp, ms.h16, ms.y, s);
             if (shares) kernels::moe::take_shared(ms.idx, n * K, L.expert_blobs, ms.host, ms.y, H, s);

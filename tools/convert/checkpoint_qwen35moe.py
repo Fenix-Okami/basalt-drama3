@@ -6,7 +6,7 @@ checkpoint_qwen35.py; what is added:
                                  matrix the tensor scale amax / (6 x 448), per 16 values the UE4M3 scale of least
                                  squared error near amax / 6; blobs [gate | up | down] plus the FP32 tail
                                  {s_gate, s_up, s_down, 0}, zero-padded to a multiple of 144 bytes, layers in order
-  mtp/experts / mtp/experts.layout   the same for the next-token block's experts (layout layer id = block_count)
+  mtp/experts / mtp/experts.layout   the same for the optional next-token block's experts (layer id = block_count)
   gguf                           also ffn_gate_inp (the router, BF16), ffn_{gate,up,down}_shexp (Q8_0) and
                                  ffn_gate_inp_shexp (the shared expert's gate, BF16)
 
@@ -87,6 +87,9 @@ class MoePlan(Q.Plan):
             raise S.ConvertError("config.json: the routed and shared experts differ in width, which the pack does not hold")
         n_layers = int(tc["num_hidden_layers"])
         self._read_experts(ck, n_layers)
+        # The dense plan requires the four MTP globals. Omit them only for a completely absent head.
+        if int(tc.get("mtp_num_hidden_layers", 0)) == 0 and not any(k.startswith("mtp.") for k in ck.t):
+            self.GLOBALS = {k: v for k, v in Q.GLOBAL.items() if not k.startswith("mtp.")}
         super().__init__(ck, head)
         if self.ff % 64 or self.hidden % 64:
             raise S.ConvertError("NVFP4 expert rows must be whole 64-value blocks")
