@@ -1,6 +1,7 @@
 "use strict";
-/* The Voices page: save a recording and its words under a name, pick a saved voice, type a text and hear it. The top bar links it
-   when the state says `speech`. Saved voices live on the server (v1/audio/voices); what was spoken stays in the page until a reload.
+/* The Voices page: type a text, with tags and a direction, and hear it in a saved voice. A voice is a recording and its words under a
+   name. The top bar links the page when the state says `speech`. Saved voices live on the server (v1/audio/voices); what was spoken
+   stays in the page until a reload.
    The browser turns any sound file it can read, or the microphone, into mono WAV before it is sent. */
 (globalThis.BTViews ??= {}).voices = (() => {
 const $ = s => document.getElementById("vo-" + s);
@@ -8,8 +9,11 @@ const t = (k, p) => BTI18N.t(k, p);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ROUTE = "v1/audio/voices", RATE = 44100, LONGEST = 60, FILE_MAX = 100 * 2 ** 20;
 const svg = d => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
-const ICON = { play: svg('<path d="M7 5l12 7-12 7z"/>'), stop: svg('<path d="M7 7h10v10H7z"/>'), del: svg('<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>'),
+const ICON = { play: svg('<path d="M7 5l12 7-12 7z"/>'), pause: svg('<path d="M7 5h3v14H7zM14 5h3v14h-3z"/>'), stop: svg('<path d="M7 7h10v10H7z"/>'), del: svg('<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>'),
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>'), down: svg('<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>') };
+// what Fish documents for Drama 3; any other wording in brackets works as well
+const SOUNDS = ["laughs", "sighs", "gasps", "clears throat", "pause"], WORDS = ["whisper", "soft", "emphasis", "slow", "fast"];
+const CUE = /\[[^[\]\n]*\]|<\/?[a-z][\w-]*>|<\|[^|>\n]*\|>/gi;
 
 let voices = null, picked = "", sure = "", live = null, problem = "";   // picked: "" is the model's own voice
 let clip = null, mic = null, saving = false;                             // the new voice: its WAV, the running recording
@@ -31,6 +35,19 @@ async function ask(path, options = {}) {
 const path = name => `${ROUTE}/${encodeURIComponent(name)}`;
 function note(el, text, bad) { el.textContent = text; el.classList.toggle("bad", !!bad); }
 
+function orb(name) {
+  let h = 0;
+  for (const c of name.toLowerCase()) h = (h * 31 + c.codePointAt(0)) % 360;
+  return `<span class="vo-orb${name ? "" : " own"}" style="--h:${h}" aria-hidden="true"></span>`;
+}
+function tab(name) {
+  for (const x of ["settings", "history"]) {
+    $(x).hidden = x !== name;
+    $(`tab-${x}`).setAttribute("aria-selected", x === name);
+    $(`tab-${x}`).tabIndex = x === name ? 0 : -1;
+  }
+}
+
 /* ---------- the saved voices ---------- */
 async function load() {
   try { voices = (await (await ask(ROUTE)).json()).data; problem = ""; } catch (e) { problem = e.message; }
@@ -38,7 +55,7 @@ async function load() {
   draw();
 }
 function draw() {
-  const row = (name, title, meta, tools) => `<li class="vo-row${name === picked ? " on" : ""}"><button type="button" class="vo-pick" data-pick="${esc(name)}" aria-pressed="${name === picked}">`
+  const row = (name, title, meta, tools) => `<li class="vo-row${name === picked ? " on" : ""}"><button type="button" class="vo-pick" data-pick="${esc(name)}" aria-pressed="${name === picked}">${orb(name)}`
     + `<b dir="auto">${esc(title)}</b><span dir="auto">${esc(meta)}</span></button>${tools}</li>`;
   const tool = (act, name, icon, label, cls = "") => `<button type="button" class="vo-tool${cls}" data-${act}="${esc(name)}" title="${esc(label)}" aria-label="${esc(label)}">${icon}</button>`;
   const focus = $("list").contains(document.activeElement) ? Object.entries(document.activeElement.dataset)[0] : null;
@@ -49,13 +66,14 @@ function draw() {
         : tool("delete", v.name, ICON.del, t('voices.delete', { name: v.name }))))).join("");
   if (focus) for (const b of $("list").querySelectorAll("button")) if (b.dataset[focus[0]] === focus[1]) b.focus();
   note($("list-note"), problem || (voices && !voices.length ? t('voices.empty') : ""), !!problem);
-  $("as").textContent = picked || t('voices.own');
+  $("as").innerHTML = `${orb(picked)}<b dir="auto">${esc(picked || t('voices.own'))}</b>`;
 }
 function silence() { sample.pause(); sampleOf = ""; if (sampleUrl) URL.revokeObjectURL(sampleUrl); sampleUrl = ""; }
 async function hear(name) {
   const same = sampleOf === name;
   silence();
   if (!same) {
+    if (sounding) sounding.pause();
     sampleOf = name;
     try {
       const url = URL.createObjectURL(await (await ask(`${path(name)}/sample`)).blob());
@@ -172,8 +190,62 @@ async function save(e) {
   finally { saving = false; $("save").removeAttribute("aria-disabled"); }
 }
 
+/* ---------- the text ---------- */
+function drawText() {
+  const text = $("text").value;
+  let html = "", from = 0;
+  for (const m of text.matchAll(CUE)) { html += `${esc(text.slice(from, m.index))}<mark>${esc(m[0])}</mark>`; from = m.index + m[0].length; }
+  $("marks").innerHTML = `${html}${esc(text.slice(from))}\n`;
+  $("marks").scrollTop = $("text").scrollTop;
+  $("count").textContent = t('voices.chars', { n: BTI18N.num([...text].length) });
+}
+function drawTags() {
+  $("tags").innerHTML = SOUNDS.map(x => `<button type="button" data-sound="${x}">[${x}]</button>`).join("")
+    + WORDS.map(x => `<button type="button" data-words="${x}" title="${esc(t('voices.tagWords'))}">&lt;${x}&gt;</button>`).join("");
+}
+function addTag(e) {
+  const b = e.target.closest("button"), box = $("text");
+  if (!b) return;
+  const { selectionStart: from, selectionEnd: to, value } = box, { sound, words } = b.dataset;
+  const gap = from && !/\s/.test(value[from - 1]) ? " " : "", inside = value.slice(from, to);
+  // execCommand keeps the field's undo, which setting the value would clear
+  const put = text => { box.focus(); if (!document.execCommand("insertText", false, text)) { box.setRangeText(text, box.selectionStart, box.selectionEnd, "end"); drawText(); } };
+  if (sound) { box.setSelectionRange(from, from); return put(`${gap}[${sound}]${/^\s/.test(value.slice(from)) ? "" : " "}`); }
+  put(`${inside ? "" : gap}<${words}>${inside}</${words}>`);
+  if (!inside) box.setSelectionRange(box.selectionEnd - words.length - 3, box.selectionEnd - words.length - 3);
+}
+
 /* ---------- speaking ---------- */
-const playing = () => [...$("takes").querySelectorAll("audio")].some(a => !a.paused);
+let sounding = null;            // the take that plays
+// the loudest sample of each of `n` parts, as bars of a mask
+async function bars(blob, n = 64) {
+  const sound = (await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await blob.arrayBuffer())).getChannelData(0);
+  const peaks = Array.from({ length: n }, (_, i) => {
+    let top = 0;
+    for (let j = Math.floor(i * sound.length / n), end = Math.floor((i + 1) * sound.length / n); j < end; j++) top = Math.max(top, Math.abs(sound[j]));
+    return top;
+  });
+  const most = Math.max(...peaks, .001);
+  const path = peaks.map((p, i) => { const h = Math.max(2, 30 * p / most); return `M${i * 4} ${16 - h / 2}h2.4v${h}h-2.4z`; }).join("");
+  return `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n * 4 - 1.6} 32" preserveAspectRatio="none"><path d="${path}"/></svg>`)}")`;
+}
+function player(url, blob, file) {
+  const row = document.createElement("div"), sound = new Audio(url);
+  row.className = "vo-play";
+  row.innerHTML = `<button type="button" class="vo-pp"></button><div class="vo-wave"><i></i><input type="range" min="0" max="1000" value="0" step="1" aria-label="${esc(t('voices.seek'))}"></div>`
+    + `<a class="vo-tool" download="${esc(file)}" href="${url}" title="${esc(t('voices.download'))}" aria-label="${esc(t('voices.download'))}">${ICON.down}</a>`;
+  const [button, wave] = row.children, [fill, slider] = wave.children;
+  const at = () => { const x = sound.duration ? sound.currentTime / sound.duration : 0; fill.style.setProperty("--at", `${x * 100}%`); slider.value = x * 1000; slider.setAttribute("aria-valuetext", t('voices.seconds', { n: BTI18N.num(sound.currentTime, 1) })); };
+  const label = () => { const k = sound.paused ? "play" : "pause"; button.innerHTML = ICON[k]; button.title = t(`voices.${k}`); button.setAttribute("aria-label", button.title); };
+  const run = () => { at(); if (!sound.paused) requestAnimationFrame(run); };
+  sound.onplay = () => { if (sounding && sounding !== sound) sounding.pause(); sounding = sound; if (sampleOf) { silence(); draw(); } label(); run(); };
+  sound.onpause = () => { label(); at(); };
+  button.onclick = () => { if (sound.paused) sound.play().catch(() => {}); else sound.pause(); };
+  slider.oninput = () => { if (sound.duration) { sound.currentTime = slider.value / 1000 * sound.duration; at(); } };
+  label();
+  bars(blob).then(mask => fill.style.setProperty("--bars", mask)).catch(() => {});
+  return { row, sound };
+}
 async function speak() {
   const text = $("text").value.trim(), fixed = $("seed").value.trim();
   const direction = $("direction").value.replace(/^[\s[]+|[\s\]]+$/g, "");        // the server writes the brackets
@@ -182,30 +254,29 @@ async function speak() {
   const voice = picked, seed = fixed ? Number(fixed) : Math.floor(Math.random() * 1e6), stop = new AbortController(), since = Date.now();
   const li = document.createElement("li");
   li.className = "vo-take";
-  li.innerHTML = `<div class="vo-th"><b dir="auto">${esc(voice || t('voices.own'))}</b><span class="vo-st" role="status"></span><span class="grow"></span>`
-    + `<button type="button" class="vo-tool" title="${esc(t('voices.remove'))}" aria-label="${esc(t('voices.remove'))}">${ICON.close}</button></div><p dir="auto">${esc(direction ? `[${direction}] ${text}` : text)}</p>`;
+  li.innerHTML = `<div class="vo-th">${orb(voice)}<b dir="auto">${esc(voice || t('voices.own'))}</b><span class="grow"></span>`
+    + `<button type="button" class="vo-tool" title="${esc(t('voices.remove'))}" aria-label="${esc(t('voices.remove'))}">${ICON.close}</button></div>`
+    + `<p dir="auto">${esc(direction ? `[${direction}] ${text}` : text)}</p><span class="vo-st" role="status"></span>`;
   const status = li.querySelector(".vo-st");
-  let url = "";
+  let url = "", play = null;
   const tick = () => { status.textContent = t('voices.speaking', { n: Math.floor((Date.now() - since) / 1000) }); };
   const timer = setInterval(tick, 500);
-  li.querySelector("button").onclick = () => { stop.abort(); li.remove(); if (url) URL.revokeObjectURL(url); none(); };
+  li.querySelector("button").onclick = () => { stop.abort(); li.remove(); if (play) play.sound.pause(); if (url) URL.revokeObjectURL(url); none(); };
   tick();
-  $("takes").prepend(li); none();
+  $("takes").prepend(li); none(); tab("history");
+  li.scrollIntoView({ block: "nearest" });        // on a phone the history lies under the text
   try {
     const body = { input: text, response_format: "wav", seed, ...(voice ? { voice } : {}), ...(direction ? { instructions: direction } : {}) };
     const blob = await (await ask("v1/audio/speech", { method: "POST", body: JSON.stringify(body), signal: stop.signal })).blob();
     if (stop.signal.aborted) return;
     const took = (Date.now() - since) / 1000;
     url = URL.createObjectURL(blob);
-    const row = document.createElement("div");
-    row.className = "vo-play";
-    row.innerHTML = `<audio controls></audio><a class="vo-tool" download="${esc(`${voice || "speech"}-${seed}.wav`)}" title="${esc(t('voices.download'))}" aria-label="${esc(t('voices.download'))}">${ICON.down}</a>`;
-    row.lastChild.href = row.firstChild.src = url;
-    row.firstChild.onloadedmetadata = () => {
-      status.textContent = `${t('voices.done', { n: BTI18N.num(row.firstChild.duration, 1), took: BTI18N.num(took, 1) })} · ${t('voices.seedIs', { n: seed })}`;
+    play = player(url, blob, `${voice || "speech"}-${seed}.wav`);
+    play.sound.onloadedmetadata = () => {
+      status.textContent = `${t('voices.done', { n: BTI18N.num(play.sound.duration, 1), took: BTI18N.num(took, 1) })} · ${t('voices.seedIs', { n: seed })}`;
     };
-    li.append(row);
-    if (!playing()) { silence(); draw(); row.firstChild.play().catch(() => {}); }      // a browser may want a tap first
+    li.append(play.row);
+    if (!sounding || sounding.paused) play.sound.play().catch(() => {});      // a browser may want a tap first
   } catch (e) {
     if (!stop.signal.aborted) note(status, e.message, true);
   } finally { clearInterval(timer); }
@@ -230,10 +301,19 @@ function wire() {
   $("record").hidden = !(navigator.mediaDevices && globalThis.MediaRecorder);
   $("record").onclick = record;
   $("speak").onclick = speak;
+  $("text").oninput = drawText;
+  $("text").onscroll = () => { $("marks").scrollTop = $("text").scrollTop; };
+  $("tags").onclick = addTag;
+  for (const x of ["settings", "history"]) {
+    $(`tab-${x}`).onclick = () => tab(x);
+    $(`tab-${x}`).onkeydown = e => { if (/^Arrow(Left|Right)$/.test(e.key)) { const y = x === "settings" ? "history" : "settings"; tab(y); $(`tab-${y}`).focus(); } };
+  }
+  $("as").onclick = () => { tab("settings"); $("list").querySelector('[aria-pressed="true"]').focus(); };
   $("text").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); speak(); } };
   $("direction").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); speak(); } };
   sample.onended = () => { silence(); draw(); };
-  BTI18N.onChange(() => { draw(); drawRecord(); foot(); });
+  BTI18N.onChange(() => { draw(); drawRecord(); drawText(); drawTags(); foot(); });
+  tab("settings"); drawText(); drawTags();
 }
 function start() { if (!wired) wire(); draw(); drawRecord(); none(); foot(); load(); }
 function stop() { silence(); }

@@ -134,36 +134,47 @@ window.BASALT_LOCALE_FILES = {
 
 <main id="view-voices" tabindex="-1" aria-label="Voices" data-i18n-aria-label="topbar.voices" hidden>
   <div class="vo">
-    <section class="vo-side">
-      <div class="vo-hd"><h2 data-i18n="voices.saved">Saved voices</h2><button type="button" class="btn q sm" id="vo-add" data-i18n="voices.add">New voice</button></div>
-      <form class="vo-new" id="vo-new" autocomplete="off" hidden>
-        <label><span data-i18n="voices.name">Name</span><input id="vo-name" maxlength="40"></label>
-        <div class="vo-lab"><span data-i18n="voices.recording">Recording</span>
-          <div class="vo-btns">
-            <label class="btn q sm"><span data-i18n="voices.choose">Choose a file</span><input type="file" id="vo-file" accept="audio/*"></label>
-            <button type="button" class="btn q sm" id="vo-record"></button>
-          </div>
-          <audio id="vo-clip" controls hidden></audio>
-          <small data-i18n="voices.hint">10 to 30 seconds of one person speaking clearly, without music or noise.</small></div>
-        <label><span data-i18n="voices.words">The exact words in the recording</span><textarea id="vo-words" rows="4" dir="auto"></textarea></label>
-        <small data-i18n="voices.consent">Use your own voice, or one whose owner has agreed.</small>
-        <div class="vo-note" id="vo-new-note" role="status"></div>
-        <div class="vo-btns"><button class="btn sm" id="vo-save" data-i18n="voices.save">Save voice</button><button type="button" class="btn q sm" id="vo-cancel" data-i18n="voices.cancel">Cancel</button></div>
-      </form>
-      <ul id="vo-list"></ul>
-      <div class="vo-note" id="vo-list-note" role="status"></div>
-    </section>
     <section class="vo-main">
-      <div class="vo-hd"><h2 data-i18n="voices.text">Text to speak</h2></div>
-      <textarea id="vo-text" dir="auto" aria-label="Text to speak" data-i18n-aria-label="voices.text" placeholder="Type what the voice should say" data-i18n-placeholder="voices.placeholder"></textarea>
-      <label class="vo-dir"><span data-i18n="voices.direction">Direction (optional)</span><input id="vo-direction" maxlength="200" dir="auto" placeholder="How to say it, such as: icy calm, as if you already accepted it" data-i18n-placeholder="voices.directionHint"></label>
-      <div class="vo-go">
-        <button type="button" class="btn" id="vo-speak" title="Ctrl+Enter" data-i18n="voices.speak">Speak</button>
-        <span class="vo-as"><span data-i18n="voices.as">Voice:</span> <b id="vo-as" dir="auto"></b></span>
-        <span class="grow"></span>
-        <label><span data-i18n="voices.seed">Seed</span><input id="vo-seed" inputmode="numeric" maxlength="15" placeholder="random" data-i18n-placeholder="voices.random"></label>
+      <div class="vo-top">
+        <button type="button" class="vo-as" id="vo-as"></button>
+        <input id="vo-direction" maxlength="200" dir="auto" aria-label="Direction (optional)" data-i18n-aria-label="voices.direction" placeholder="How to say it, such as: icy calm, as if you already accepted it" data-i18n-placeholder="voices.directionHint">
       </div>
-      <div class="vo-out"><ul id="vo-takes"></ul><div class="vo-note" id="vo-none" data-i18n="voices.none">What you have spoken stays here until you reload the page.</div></div>
+      <div class="vo-ed">
+        <div id="vo-marks" dir="auto" aria-hidden="true"></div>
+        <textarea id="vo-text" dir="auto" aria-label="Text to speak" data-i18n-aria-label="voices.text" placeholder="Type what the voice should say" data-i18n-placeholder="voices.placeholder"></textarea>
+      </div>
+      <div class="vo-tags"><span data-i18n="voices.tags">Tags</span><div id="vo-tags" dir="ltr"></div></div>
+      <div class="vo-go"><span class="vo-count" id="vo-count"></span><button type="button" class="vo-pill" id="vo-speak" title="Ctrl+Enter" data-i18n="voices.speak">Speak</button></div>
+    </section>
+    <section class="vo-side">
+      <div class="vo-seg" role="tablist">
+        <button type="button" role="tab" id="vo-tab-settings" aria-controls="vo-settings" data-i18n="voices.settings">Settings</button>
+        <button type="button" role="tab" id="vo-tab-history" aria-controls="vo-history" data-i18n="voices.history">History</button>
+      </div>
+      <div class="vo-panel" id="vo-settings" role="tabpanel" aria-labelledby="vo-tab-settings">
+        <div class="vo-hd"><h2 data-i18n="voices.saved">Saved voices</h2><button type="button" class="btn q sm" id="vo-add" data-i18n="voices.add">New voice</button></div>
+        <form class="vo-new" id="vo-new" autocomplete="off" hidden>
+          <label><span data-i18n="voices.name">Name</span><input id="vo-name" maxlength="40"></label>
+          <div class="vo-lab"><span data-i18n="voices.recording">Recording</span>
+            <div class="vo-btns">
+              <label class="btn q sm"><span data-i18n="voices.choose">Choose a file</span><input type="file" id="vo-file" accept="audio/*"></label>
+              <button type="button" class="btn q sm" id="vo-record"></button>
+            </div>
+            <audio id="vo-clip" controls hidden></audio>
+            <small data-i18n="voices.hint">10 to 30 seconds of one person speaking clearly, without music or noise.</small></div>
+          <label><span data-i18n="voices.words">The exact words in the recording</span><textarea id="vo-words" rows="4" dir="auto"></textarea></label>
+          <small data-i18n="voices.consent">Use your own voice, or one whose owner has agreed.</small>
+          <div class="vo-note" id="vo-new-note" role="status"></div>
+          <div class="vo-btns"><button class="vo-pill sm" id="vo-save" data-i18n="voices.save">Save voice</button><button type="button" class="btn q sm" id="vo-cancel" data-i18n="voices.cancel">Cancel</button></div>
+        </form>
+        <ul id="vo-list"></ul>
+        <div class="vo-note" id="vo-list-note" role="status"></div>
+        <label class="vo-seed"><span data-i18n="voices.seed">Seed</span><input id="vo-seed" inputmode="numeric" maxlength="15" placeholder="random" data-i18n-placeholder="voices.random"></label>
+      </div>
+      <div class="vo-panel" id="vo-history" role="tabpanel" aria-labelledby="vo-tab-history" hidden>
+        <ul id="vo-takes"></ul>
+        <div class="vo-note" id="vo-none" data-i18n="voices.none">What you have spoken stays here until you reload the page.</div>
+      </div>
     </section>
   </div>
 </main>
