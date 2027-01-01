@@ -304,10 +304,10 @@ class CodebookDecoder(FishOmniAudioDecoder):
 
 
 class _Take:
-    """One attempt to speak a prompt. `watch` gets its frames and `random` draws its noise."""
+    """One attempt to speak a prompt, for the request of that number. `watch` gets its frames and `random` draws its noise."""
 
-    def __init__(self, prompt, limit, watch, random):
-        self.prompt, self.limit, self.watch, self.random = prompt, limit, watch, random
+    def __init__(self, prompt, limit, watch, random, request):
+        self.prompt, self.limit, self.watch, self.random, self.request = prompt, limit, watch, random, request
         self.tokens = prompt[:, 0].tolist()    # main tokens
         self.frame = prompt[-1].tolist()
         self.frames = []
@@ -341,6 +341,8 @@ class Model:
         self.backbone, self.tower = Backbone(pack, device), _tower(pack, cfg, device)
         torch.cuda.empty_cache()
         try:
+            if watch:
+                watch.loading(self.backbone)
             self.tower.open(capacity, lines)
             self.backbone.open(capacity, lines, cpu_experts)
         except BaseException:
@@ -578,7 +580,7 @@ def _utterance(model, codec, chunks, first, limit, seed, request=1, voices=(), s
         if prompt is None:
             prompt = _prompt(text, model.tokenizer, model.cfg, history, voices, room)
         watch = _PauseCheck(codec, model.device, stream, gone)
-        take = _Take(prompt, limit, watch, random)
+        take = _Take(prompt, limit, watch, random, request)
         yield take
         count = len(take.frames)
         if take.reason != "eos" or not count:

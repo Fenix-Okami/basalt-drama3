@@ -270,7 +270,7 @@ class VoiceTest(unittest.TestCase):
             model = NS(keep=keep, watch=None, device=torch.device("cpu"), _rows=lambda frames: frames,
                        tower=NS(read=lambda *a: None),
                        backbone=NS(reused=0, read=lambda line, rows, keep: seen.append((line, len(rows), keep))))
-            take = d._Take(prompt, 5, None, None)
+            take = d._Take(prompt, 5, None, None, 1)
             take.line = 1
             with patch.object(torch.cuda, "current_stream"):
                 d.Model.read(model, take)
