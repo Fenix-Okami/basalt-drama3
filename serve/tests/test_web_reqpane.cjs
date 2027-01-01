@@ -110,6 +110,12 @@ ctx.reqTable(host, IDLE, REQS.slice(0, 3), false);      // generation ends: the 
 assert.equal(rowsOf(host).length, 3, "generation ended: no row left behind");
 assert.ok(keyed(host) && unique(host), "generation ended: rows keyed and unique");
 
+// 5. texts that wait to be spoken show their words; prompts show their tokens
+const waiting = r => ctx.queuePane({ queued: 1, queue: [{ api: "speech", waited_s: 65, ...r }] });
+assert.match(waiting({ text: "Hi <b>" }), /Text[^]*>Hi &lt;b&gt;<[^]*1:05/);
+assert.doesNotMatch(waiting({ text: "Hi" }), /tok/);
+assert.match(waiting({ prompt_tokens: 12 }), /Prompt tok[^]*>12</);
+
 // The pane survives language changes. Apply the real locale switch to the headings drawReq created.
 const pane = makeEl("div"), queue = makeEl("div"), recent = makeEl("div");
 pane.querySelector = sel => pane.innerHTML ? ({ ".req-q": queue, ".req-t": recent })[sel] : null;

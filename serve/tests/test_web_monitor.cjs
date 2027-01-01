@@ -143,6 +143,14 @@ function checkPayloads() {
   assert.deepEqual([...responses.map(t => [t[0], t[3]])], [["Tool call", "tool"], ["Tool result", "tool"]]);
   assert.equal(responses[0][1], `lookup\n${JSON.stringify({ q: 1 }, null, 2)}`);
 
+  // a speech request: the text, its voice and direction, then the audio while the server has it
+  const speech = (more = {}) => api.readView({ id: "r_1", speech: true, state: "completed", audio: true, ...more,
+    input: JSON.stringify({ input: "Hi <b>", voice: ["anna", { id: "ben" }], instructions: "icy calm" }) });
+  assert.match(speech(), /Direction[^]*icy calm[^]*Text<small>anna, ben<[^]*Hi &lt;b&gt;[^]*<audio controls data-audio="r_1">/);
+  assert.match(speech({ audio: false }), /no longer has this audio/);
+  assert.doesNotMatch(speech({ audio: false, state: "generating" }), /<audio|no longer/);
+  assert.match(speech({ audio: false, state: "error", error: { message: "no end" } }), /no end/);
+
   // a string input is one user turn
   assert.deepEqual([...api.turns({ input: JSON.stringify({ input: "Just this" }) }).map(t => [t[0], t[1]])], [["user", "Just this"]]);
 

@@ -27,7 +27,8 @@ const gpuNames = (state, id) => modelGpus(state, id).map(g => shortGpu(g.name)).
    its fallback all use that rule ---- */
 const MIN_READ = 512;
 const readOf = x => (x.prompt_tokens || 0) - (x.reused || 0);
-const realRead = x => x.prompt_ms > 0 && readOf(x) >= MIN_READ;
+const spoken = x => x.path === "/v1/audio/speech";     // a speech request's prompt is one line of text, so any read counts
+const realRead = x => x.prompt_ms > 0 && readOf(x) >= (spoken(x) ? 1 : MIN_READ);
 const readRate = x => readOf(x) / (x.prompt_ms / 1000);
 // the server's best prefill; without one, the fastest real read among the listed requests
 function bestRead(best, reqs) {
@@ -153,10 +154,10 @@ const BTBar = (function () {
     return m.id === ((M && M.engine) || {}).model && (live.state === "reading" || live.state === "generating" || live.queued > 0);
   }
 
-  const startupFailed = () => (M && M.startup && M.startup.failed) || [];
   // what a speech model has no use for: its buttons are off, with this as their reason
   const notForSpeech = () => M && M.speech ? t("topbar.notForSpeech") : "";
 
+  const startupFailed = () => (M && M.startup && M.startup.failed) || [];
 
   // a model row's icon buttons, each orange (on) while its state holds, its tooltip the action a click takes: power (loaded:
   // Unload, which asks for its check first; else Load) and sleep (asleep: Wake up; else Sleep, off while not loaded). While the
@@ -288,11 +289,11 @@ const BTBar = (function () {
     // the Voices page, where the server speaks
     const speech = (M && M.speech) || page === "voices" ? `<a href="voices" data-view="voices"${cur("voices")}>${esc(t("topbar.voices"))}</a>` : "";
     // one of the bar's icons: `attrs` say what a press does, a menu of its own (`pop`) hangs under it
-    const icon = (k, label, svg, attrs, cls = "") => `<button type="button" class="tb${cls}" data-k="${k}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${svg}</button>`;
     const off = notForSpeech() && ` aria-disabled="true"`;
+    const icon = (k, label, svg, attrs, cls = "") => `<button type="button" class="tb${cls}" data-k="${k}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${svg}</button>`;
     const menu = (k, label, svg, pop) => `<div class="dd"${open === k ? " data-open" : ""}>${icon(k, label, svg, `data-dd="${k}" aria-haspopup="menu" aria-expanded="${open === k}"`)}${open === k ? pop(v) : ""}</div>`;
-    const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
     const [chatLabel, configLabel] = [t("topbar.chat"), t("cfg.title")].map(label => off ? `${label}: ${notForSpeech()}` : label);
+    const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
     return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a>${verTag()}<span class="sep"></span>`
       + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a>${speech}</nav>`
       + `<span class="grow"></span><div class="dd model"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="sep"></span>`
