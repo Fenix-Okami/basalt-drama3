@@ -7,10 +7,10 @@ if("$ENV{BASALT_DRAMA3_PACK}" STREQUAL "" OR "$ENV{BASALT_DRAMA3_PYTHON}" STREQU
 endif()
 
 execute_process(COMMAND "$ENV{BASALT_DRAMA3_PYTHON}" -B -m unittest discover
-                -s tests/models/qwen35 -p drama3_reliability.py
+                -s tests/models/qwen35 -p "drama3_*.py"
                 WORKING_DIRECTORY "${ROOT}" RESULT_VARIABLE tests)
 if(NOT tests STREQUAL "0")
-  message(FATAL_ERROR "Drama 3 recovery or reference sampler test failed")
+  message(FATAL_ERROR "Drama 3 Python tests failed")
 endif()
 
 string(RANDOM stamp)

@@ -20,7 +20,8 @@ class RecoveryTest(unittest.TestCase):
     def setUp(self):
         self.model = NS(tokenizer=NS(encode=lambda text: NS(ids=list(text))), device=torch.device("cpu"), lines=1,
                         cfg=NS(audio_decoder=NS(vocab_size=4096, num_codebooks=10), eos_token_id=-1),
-                        read=self.read, draw=self.draw, feed=lambda takes: None, close=lambda: None)
+                        read=self.read, draw=self.draw, feed=lambda takes: None, close=lambda: None,
+                        watch=None)
         self.codec = NS(sample_rate=44100, frame_length=2048)
         self.enterContext(patch.object(
             d, "_piece", lambda codec, codes, start: codes[0, start:].float().repeat_interleave(2048)))
@@ -207,8 +208,9 @@ class VoiceTest(unittest.TestCase):
         prompt = torch.tensor([7, 1, 2, 300, 9, 7, 3, 9, 7, 4])[:, None].repeat(1, 11)
         for keep, size in ((True, 5), (False, 0)):
             seen = []
-            model = NS(keep=keep, device=torch.device("cpu"), _rows=lambda frames: frames, tower=NS(read=lambda *a: None),
-                       backbone=NS(read=lambda line, rows, keep: seen.append((line, len(rows), keep))))
+            model = NS(keep=keep, watch=None, device=torch.device("cpu"), _rows=lambda frames: frames,
+                       tower=NS(read=lambda *a: None),
+                       backbone=NS(reused=0, read=lambda line, rows, keep: seen.append((line, len(rows), keep))))
             take = d._Take(prompt, 5, None, None)
             take.line = 1
             with patch.object(torch.cuda, "current_stream"):

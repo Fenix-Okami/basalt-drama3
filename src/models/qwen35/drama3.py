@@ -39,6 +39,11 @@ LIBRARY = Path(__file__).resolve().parents[3] / "bin" / (
 CODEC_SHA256 = "74fc41c5a7151c6f350af8bd7e5d6e3accfcc7f3dfbfac23afd35af07052bb2f"
 
 
+class _Map(ct.Structure):
+    _fields_ = [("experts", ct.c_int), ("cells", ct.c_int), ("total", ct.c_int64), ("homes", ct.c_uint8 * 576),
+                ("uses", ct.c_uint32 * 576), ("rows", ct.c_uint64), ("copied", ct.c_uint64), ("computed", ct.c_uint64)]
+
+
 def _library():
     lib = ct.CDLL(str(LIBRARY))
     ptr = ct.c_void_p
@@ -53,6 +58,7 @@ def _library():
     lib.drama3_step_cuda.argtypes = (ptr, ptr, ct.c_int, ptr, ptr, ptr)
     lib.drama3_step_lines_cuda.argtypes = (ptr, ptr, ct.c_int, ptr, ptr, ptr, ptr)
     lib.drama3_keep.argtypes = lib.drama3_rewind.argtypes = (ptr,)
+    lib.drama3_map.argtypes = (ptr, ptr)
     lib.drama3_tower_open.argtypes = (ptr, ct.c_int, ct.c_int)
     lib.drama3_tower_open.restype = ptr
     lib.drama3_tower_close.argtypes = (ptr,)
@@ -121,6 +127,7 @@ class Backbone:
             return hidden
 
         self._check(self.lib.drama3_select(self.handle, line))
+        self.reused = 0    # rows that the line did not read again
         rows = rows.contiguous().float()
         if not keep:
             hidden = run(self.lib.drama3_prefill_embeddings_cuda, rows)
@@ -128,6 +135,7 @@ class Backbone:
             known = self.kept.pop(line, None)
             if known and torch.equal(known[0], rows[:keep]):
                 self._check(self.lib.drama3_rewind(self.handle))
+                self.reused = keep
             else:
                 known = rows[:keep].clone(), run(self.lib.drama3_prefill_embeddings_cuda, rows[:keep])
                 self._check(self.lib.drama3_keep(self.handle))
@@ -147,6 +155,12 @@ class Backbone:
         at = _upload(lines, self.device)
         self.hidden[at] = hidden.to(torch.bfloat16).float()   # as Fish's tower gets them
         self.scores[at] = scores
+
+    def map(self):
+        """Where the experts are and how often each was used since the last map. Call it when a step's results are here."""
+        out = _Map()
+        self._check(self.lib.drama3_map(self.handle, ct.byref(out)))
+        return out
 
 
 class _Q8(torch.nn.Module):
@@ -309,11 +323,12 @@ class _Take:
 
 
 class Model:
-    """Basalt's backbone and codebook decoder. They speak up to `lines` texts at the same time."""
+    """Basalt's backbone and codebook decoder. They speak up to `lines` texts at the same time. `watch` is a web console."""
 
-    def __init__(self, pack, cfg, tokenizer, capacity, lines, device, keep=False, cpu_experts=True):
+    def __init__(self, pack, cfg, tokenizer, capacity, lines, device, keep=False, cpu_experts=True, watch=None):
         self.cfg, self.tokenizer, self.lines, self.device = cfg, tokenizer, lines, device
         self.keep = keep    # voices start every prompt
+        self.watch = watch
         self.backbone, self.tower = Backbone(pack, device), _tower(pack, cfg, device)
         torch.cuda.empty_cache()
         try:
@@ -331,6 +346,8 @@ class Model:
         return self.tower.embed_backbone(frames, self.backbone.embed(frames[:, 0]))
 
     def read(self, take):
+        if self.watch:
+            self.watch.reading(take)
         started = time.perf_counter()
         prompt = take.prompt
         # Voices are everything before the first user turn. Each line reads them once.
@@ -338,11 +355,16 @@ class Model:
         hidden = self.backbone.read(take.line, self._rows(prompt), keep)
         self.tower.read(take.line, hidden, prompt.to(self.device))
         torch.cuda.current_stream(self.device).synchronize()
-        take.started = time.perf_counter()
+        take.started, take.reused = time.perf_counter(), self.backbone.reused
         print(f"Prompt {len(prompt)} rows in {take.started - started:.3f} s", flush=True)
+        if self.watch:
+            self.watch.speaking(take)
 
     def draw(self, takes):
-        return self.tower.step(takes, self.backbone.hidden, self.backbone.scores)
+        frames = self.tower.step(takes, self.backbone.hidden, self.backbone.scores)
+        if self.watch:
+            self.watch.step(takes, self.backbone)
+        return frames
 
     def feed(self, takes):
         self.backbone.step([take.line for take in takes], self._rows(torch.stack([take.frames[-1] for take in takes])))
@@ -374,6 +396,8 @@ def _speak(model, utterances):
                 continue
             elapsed, count = time.perf_counter() - take.started, len(take.frames)
             print(f"Decoded {count} frames in {elapsed:.3f} s ({count / elapsed:.2f} frames/s)", flush=True)
+            if model.watch:
+                model.watch.done(take)
             takes[take.line] = begin(take.line)
         if going:
             model.feed(going)
