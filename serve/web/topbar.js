@@ -282,12 +282,14 @@ const BTBar = (function () {
     const modelBtn = `<button type="button" class="t" data-s="${v.s || "idle"}" data-k="model" data-dd="model" aria-haspopup="dialog" aria-expanded="${open === "model"}"${v.off || !v.models.length ? " disabled" : ""} title="${esc(v.tip || nm)}">${name}${word}${v.off || !v.models.length ? "" : ICO.down}</button>`;
     const n = !v.off && v.count > 0 ? `<span class="cnt">${v.count}</span>` : "";
     const cur = p => p === page ? ' aria-current="page"' : "";
+    // the Voices page, where the server speaks
+    const speech = (M && M.speech) || page === "voices" ? `<a href="voices" data-view="voices"${cur("voices")}>${esc(t("topbar.voices"))}</a>` : "";
     // one of the bar's icons: `attrs` say what a press does, a menu of its own (`pop`) hangs under it
     const icon = (k, label, svg, attrs, cls = "") => `<button type="button" class="tb${cls}" data-k="${k}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${svg}</button>`;
     const menu = (k, label, svg, pop) => `<div class="dd"${open === k ? " data-open" : ""}>${icon(k, label, svg, `data-dd="${k}" aria-haspopup="menu" aria-expanded="${open === k}"`)}${open === k ? pop(v) : ""}</div>`;
     const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
     return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a>${verTag()}<span class="sep"></span>`
-      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
+      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a>${speech}</nav>`
       + `<span class="grow"></span><div class="dd model"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="sep"></span>`
       + `<div class="tools">${icon("chat", t("topbar.chat"), ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
       + (restart ? icon("restart", t("topbar.restart"), ICO.restart, 'data-act="config" aria-haspopup="dialog"', Date.now() - restart < 500 ? " rs in" : " rs") : "")

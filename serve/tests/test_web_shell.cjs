@@ -41,7 +41,7 @@ function boot(url) {
 
 // the URL to view map: both pages, the trailing slash, anything else is the Console
 const { BTShell } = boot("/").ctx;
-for (const [p, v] of [["/", "console"], ["/api-monitor", "requests"], ["/api-monitor/", "requests"], ["/proxy/api-monitor", "requests"], ["/other", "console"], ["/api-monitor-x", "console"]])
+for (const [p, v] of [["/", "console"], ["/api-monitor", "requests"], ["/api-monitor/", "requests"], ["/proxy/api-monitor", "requests"], ["/voices", "voices"], ["/voices/", "voices"], ["/my-voices", "console"], ["/other", "console"], ["/api-monitor-x", "console"]])
   assert.equal(BTShell.viewOf(p), v, p);
 
 // a cold load of each URL starts exactly its view and hides the other
@@ -117,7 +117,7 @@ for (const [url, shown, hidden] of [["/", "console", "requests"], ["/api-monitor
 }
 
 // both real views register with the calls the shell makes
-for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) {
+for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"], ["voices.js", "voices"]]) {
   const src = web(file);
   assert.ok(src.includes(`(globalThis.BTViews ??= {}).${name} = (() => {`), `${file} registers as ${name}`);
   assert.ok(/\r?\nreturn \{ start, stop[^}]*\};\r?\n\}\)\(\);\s*$/.test(src), `${file} returns start and stop`);
@@ -125,7 +125,7 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
 // the shell page serves both views, each with its footer, the top bar and the shell script last
 {
   const html = web("index.html");
-  for (const id of ["view-console", "foot-console", "view-requests", "foot-requests"]) assert.ok(html.includes(`id="${id}"`), id);
+  for (const id of ["view-console", "foot-console", "view-requests", "foot-requests", "view-voices", "foot-voices"]) assert.ok(html.includes(`id="${id}"`), id);
   assert.ok(html.indexOf("web/shell.js") > html.indexOf("web/monitor.js") && html.indexOf("web/monitor.js") > html.indexOf("web/app.js"));
   const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids.filter((x, i) => ids.indexOf(x) !== i), [], "element ids are unique across both views");
@@ -133,6 +133,7 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
   assert.ok(bar.indexOf('data-act="config"') > 0 && bar.indexOf('data-act="config"') < bar.indexOf('menu("more"'), "the cogwheel stands before the menu");
   assert.ok(!/morePop[^]*?data-act="config"[^]*?function sharePop/.test(bar), "and the menu has no entry of its own for the config");
   assert.ok(bar.includes('data-view="console"') && bar.includes('data-view="requests"'));
+  assert.ok(bar.includes('(M && M.speech) || page === "voices"'), "Voices is linked only where the server speaks");
 }
 // a language switch re-titles the page in place
 {

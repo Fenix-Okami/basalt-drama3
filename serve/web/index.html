@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="web/app.css">
 <link rel="stylesheet" href="web/buddy.css">
 <link rel="stylesheet" href="web/config.css">
+<link rel="stylesheet" href="web/voices.css">
 <link rel="stylesheet" href="web/rtl.css">
 <script>
 // the language files: each dictionary loads when its language is picked (web/i18n.js)
@@ -44,6 +45,7 @@ window.BASALT_LOCALE_FILES = {
 <script defer src="web/console-panes.js"></script>
 <script defer src="web/app.js"></script>
 <script defer src="web/monitor.js"></script>
+<script defer src="web/voices.js"></script>
 <script defer src="web/shell.js"></script>
 </head>
 <body>
@@ -130,6 +132,41 @@ window.BASALT_LOCALE_FILES = {
   </div>
 </main>
 
+<main id="view-voices" tabindex="-1" aria-label="Voices" data-i18n-aria-label="topbar.voices" hidden>
+  <div class="vo">
+    <section class="vo-side">
+      <div class="vo-hd"><h2 data-i18n="voices.saved">Saved voices</h2><button type="button" class="btn q sm" id="vo-add" data-i18n="voices.add">New voice</button></div>
+      <form class="vo-new" id="vo-new" autocomplete="off" hidden>
+        <label><span data-i18n="voices.name">Name</span><input id="vo-name" maxlength="40"></label>
+        <div class="vo-lab"><span data-i18n="voices.recording">Recording</span>
+          <div class="vo-btns">
+            <label class="btn q sm"><span data-i18n="voices.choose">Choose a file</span><input type="file" id="vo-file" accept="audio/*"></label>
+            <button type="button" class="btn q sm" id="vo-record"></button>
+          </div>
+          <audio id="vo-clip" controls hidden></audio>
+          <small data-i18n="voices.hint">10 to 30 seconds of one person speaking clearly, without music or noise.</small></div>
+        <label><span data-i18n="voices.words">The exact words in the recording</span><textarea id="vo-words" rows="4" dir="auto"></textarea></label>
+        <small data-i18n="voices.consent">Use your own voice, or one whose owner has agreed.</small>
+        <div class="vo-note" id="vo-new-note" role="status"></div>
+        <div class="vo-btns"><button class="btn sm" id="vo-save" data-i18n="voices.save">Save voice</button><button type="button" class="btn q sm" id="vo-cancel" data-i18n="voices.cancel">Cancel</button></div>
+      </form>
+      <ul id="vo-list"></ul>
+      <div class="vo-note" id="vo-list-note" role="status"></div>
+    </section>
+    <section class="vo-main">
+      <div class="vo-hd"><h2 data-i18n="voices.text">Text to speak</h2></div>
+      <textarea id="vo-text" dir="auto" aria-label="Text to speak" data-i18n-aria-label="voices.text" placeholder="Type what the voice should say" data-i18n-placeholder="voices.placeholder"></textarea>
+      <div class="vo-go">
+        <button type="button" class="btn" id="vo-speak" title="Ctrl+Enter" data-i18n="voices.speak">Speak</button>
+        <span class="vo-as"><span data-i18n="voices.as">Voice:</span> <b id="vo-as" dir="auto"></b></span>
+        <span class="grow"></span>
+        <label><span data-i18n="voices.seed">Seed</span><input id="vo-seed" inputmode="numeric" maxlength="15" placeholder="random" data-i18n-placeholder="voices.random"></label>
+      </div>
+      <div class="vo-out"><ul id="vo-takes"></ul><div class="vo-note" id="vo-none" data-i18n="voices.none">What you have spoken stays here until you reload the page.</div></div>
+    </section>
+  </div>
+</main>
+
 <!-- always on screen: the newest log line (opens Logs) and the session totals -->
 <footer class="tail" id="foot-console">
   <button type="button" class="ticker" id="ticker" title="Open the logs (L)" data-i18n-title="static.main.openLogsTitle"><span id="ticker-t"></span></button>
@@ -141,6 +178,8 @@ window.BASALT_LOCALE_FILES = {
   <span class="grow" id="foot" data-i18n="static.monitor.connecting">Connecting</span>
   <span class="tot mon-keys"><b>j</b> <b>k</b> <span data-i18n="static.monitor.move">move</span> · <b>1</b>–<b>4</b> <span data-i18n="static.monitor.tabs">tabs</span> · <b>c</b> <span data-i18n="static.monitor.copyHint">copy</span></span>
 </footer>
+
+<footer class="tail" id="foot-voices" hidden><span class="grow" id="vo-foot"></span></footer>
 
 </body>
 </html>
