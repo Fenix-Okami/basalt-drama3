@@ -342,6 +342,8 @@ window.BASALT_LOCALES.ko = {
   "voices.seconds": "{n}초",
   "voices.text": "말할 텍스트",
   "voices.placeholder": "목소리가 말할 내용을 입력하세요",
+  "voices.direction": "연기 지시 (선택)",
+  "voices.directionHint": "말하는 방식, 예: 이미 받아들인 듯 차갑고 차분하게",
   "voices.speak": "말하기",
   "voices.as": "목소리:",
   "voices.seed": "시드",

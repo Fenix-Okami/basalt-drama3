@@ -342,6 +342,8 @@ window.BASALT_LOCALES.ru = {
   "voices.seconds": "{n} с",
   "voices.text": "Текст для озвучивания",
   "voices.placeholder": "Введите, что должен сказать голос",
+  "voices.direction": "Подача (необязательно)",
+  "voices.directionHint": "Как это сказать, например: ледяное спокойствие, словно вы уже смирились",
   "voices.speak": "Озвучить",
   "voices.as": "Голос:",
   "voices.seed": "Сид",

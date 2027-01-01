@@ -342,6 +342,8 @@ window.BASALT_LOCALES.ar = {
   "voices.seconds": "{n} ث",
   "voices.text": "النص المراد نطقه",
   "voices.placeholder": "اكتب ما يجب أن يقوله الصوت",
+  "voices.direction": "الأداء (اختياري)",
+  "voices.directionHint": "كيف يُقال، مثل: هدوء بارد، كأنك تقبّلت الأمر",
   "voices.speak": "انطق",
   "voices.as": "الصوت:",
   "voices.seed": "البذرة",

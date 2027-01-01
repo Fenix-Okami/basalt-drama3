@@ -342,6 +342,8 @@ window.BASALT_LOCALES.fr = {
   "voices.seconds": "{n} s",
   "voices.text": "Texte à dire",
   "voices.placeholder": "Écrivez ce que la voix doit dire",
+  "voices.direction": "Direction (facultatif)",
+  "voices.directionHint": "Comment le dire, par exemple : calme glacial, comme si c'était déjà accepté",
   "voices.speak": "Parler",
   "voices.as": "Voix :",
   "voices.seed": "Graine",

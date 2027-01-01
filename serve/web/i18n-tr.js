@@ -342,6 +342,8 @@ window.BASALT_LOCALES.tr = {
   "voices.seconds": "{n} sn",
   "voices.text": "Seslendirilecek metin",
   "voices.placeholder": "Sesin ne söyleyeceğini yazın",
+  "voices.direction": "Yönlendirme (isteğe bağlı)",
+  "voices.directionHint": "Nasıl söyleneceği, örneğin: buz gibi sakin, çoktan kabullenmiş gibi",
   "voices.speak": "Seslendir",
   "voices.as": "Ses:",
   "voices.seed": "Tohum",
