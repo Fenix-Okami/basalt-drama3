@@ -28,6 +28,25 @@ on one 16 GB NVIDIA Blackwell card.
 python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "The sun is shining." --out sun.wav
 ```
 
+## Speech server and web console
+
+![Basalt's web console while Drama 3 speaks four texts and three wait: the speeds, the experts in use, the queue and the latest requests](docs/img/drama-3-console.webp)
+
+One command loads the model and keeps it ready. Once it says "Ready", open <http://127.0.0.1:8090>:
+
+```powershell
+python -m src.models.qwen35.drama3_server --model models\Drama-3-NVFP4.basalt
+```
+
+- **For your programs:** `POST /v1/audio/speech` takes OpenAI's speech request and returns an MP3, WAV or FLAC file. Requests that arrive
+  at different times are spoken together, 4 by default. It sends finished files and does not stream.
+- **Console:** Basalt's own web console, showing Drama 3 at work. Its Requests page lists each text and plays the audio. Audio is kept
+  in memory only, and is gone when the server stops.
+- **Voices:** save a voice from a sound file or the microphone, describe how a text should be spoken, and listen to the takes.
+
+Only this computer can reach it unless you choose otherwise. All options: [HTTP server](docs/models/drama-3.md#http-server),
+[web console](docs/models/drama-3.md#web-console), [saved voices](docs/models/drama-3.md#saved-voices).
+
 ## Results on the one machine it was tested on
 
 ![Illustration of the test desktop's glass-sided case with illuminated internals, ASUS Prime RTX 5070 Ti graphics card, DDR4 memory and NVMe SSD](docs/assets/test-hardware.png)
@@ -66,7 +85,7 @@ the card's memory, the PCIe link, the RAM and the processor, not on the GPU alon
 
 | Page | |
 | --- | --- |
-| [Guide](docs/models/drama-3.md) | Set up, speak, dialogue, voices, streaming, Python, memory, speed, limits |
+| [Guide](docs/models/drama-3.md) | Set up, speak, dialogue, voices, streaming, server, web console, Python, memory, speed, limits |
 | [Pack](docs/model-file/drama-3.md) | Convert Fish's release, what the file holds, how to check it |
 | [Precision](docs/precision/drama-3.md) | What is rounded, what was measured, what was not |
 | [What this fork changes](docs/fork.md) | Every difference from Basalt, what was tested, origins |
