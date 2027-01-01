@@ -366,6 +366,7 @@ window.BASALT_LOCALES.ru = {
   "topbar.restart": "Перезапусти, чтобы применить изменения",
   "topbar.share": "Поделиться",
   "topbar.shareNeeds": "Нужна загруженная модель с измеренной скоростью",
+  "topbar.notForSpeech": "Недоступно для речевой модели",
   "topbar.bestSession": "Лучшее за сессию",
   "topbar.bench": "Бенчмарк",
   "bench.title": "Бенчмарк",

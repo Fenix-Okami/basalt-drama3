@@ -366,6 +366,7 @@ window.BASALT_LOCALES.zh = {
   "topbar.restart": "重启以应用待生效的更改",
   "topbar.share": "分享",
   "topbar.shareNeeds": "需要已加载且有测速结果的模型",
+  "topbar.notForSpeech": "语音模型不支持此功能",
   "topbar.bestSession": "本次会话最佳",
   "topbar.bench": "基准测试",
   "bench.title": "基准测试",

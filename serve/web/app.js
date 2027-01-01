@@ -37,6 +37,7 @@ function drawTotals(t, model) {
   const cachePrices = n && ((n.cost_cache_write_per_million != null && n.cost_cache_write_per_million !== ci) || (n.cost_cache_hit_per_million != null && n.cost_cache_hit_per_million !== ci));
   const pricing = n && (ci || n.cost_output_per_million) ? BTI18N.t(cachePrices ? 'totals.pricingCache' : 'totals.pricingBase', { input: ci, output: n.cost_output_per_million, write: n.cost_cache_write_per_million ?? ci, hit: n.cost_cache_hit_per_million ?? ci }) : "";
   title($("#totals"), (tip + (pricing ? `\n${pricing}` : "")) || BTI18N.t('totals.pricingAndTotals'));
+  $("#totals").disabled = !!(M && M.speech);      // a speech model's tokens have no price
   $("#totals").onclick = () => { if (model && t) openPricing(model, t); };
 }
 

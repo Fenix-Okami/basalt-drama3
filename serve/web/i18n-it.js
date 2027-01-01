@@ -366,6 +366,7 @@ window.BASALT_LOCALES.it = {
   "topbar.restart": "Riavvia per applicare le modifiche in sospeso",
   "topbar.share": "Condividi",
   "topbar.shareNeeds": "Serve un modello caricato con una velocità misurata",
+  "topbar.notForSpeech": "Non disponibile con un modello vocale",
   "topbar.bestSession": "Migliore di questa sessione",
   "topbar.bench": "Benchmark",
   "bench.title": "Benchmark",

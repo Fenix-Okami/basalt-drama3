@@ -366,6 +366,7 @@ window.BASALT_LOCALES.ar = {
   "topbar.restart": "أعد التشغيل لتطبيق التغييرات المعلّقة",
   "topbar.share": "مشاركة",
   "topbar.shareNeeds": "تتطلب المشاركة نموذجًا محمّلًا بسرعة مقاسة",
+  "topbar.notForSpeech": "غير متاح مع نموذج الكلام",
   "topbar.bestSession": "أفضل نتيجة في هذه الجلسة",
   "topbar.bench": "اختبار الأداء",
   "bench.title": "اختبار الأداء",
