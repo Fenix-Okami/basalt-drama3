@@ -9,6 +9,12 @@
 
 <p align="center"><b><a href="https://fenix-okami.github.io/basalt-drama3/">Listen to the demo</a></b> (24 clips of about 20 seconds, spoken 8 at a time, with the timing of each)</p>
 
+<p align="center"><img src="docs/img/drama-3-console-live.webp" alt="The web console while Drama 3 speaks several texts at the same time: the speeds climb and the map lights up the experts in use" width="720"><br>
+<sub>The console while Drama 3 speaks four texts at the same time.</sub></p>
+
+<p align="center"><img src="docs/img/drama-3-voices-live.webp" alt="The Voices page: a text with tags and a direction is typed in, spoken and played back" width="720"><br>
+<sub>The Voices page: type a text, say how to speak it, and listen.</sub></p>
+
 **This fork adds text to speech to [Basalt](https://github.com/jesdga95/basalt).** It runs Fish Audio Drama 3, a 35B speech model, offline
 on one 16 GB NVIDIA Blackwell card.
 
@@ -32,7 +38,7 @@ python -m src.models.qwen35.drama3 --model models\Drama-3-NVFP4.basalt --text "T
 
 ![Basalt's web console while Drama 3 speaks four texts and three wait: the speeds, the experts in use, the queue and the latest requests](docs/img/drama-3-console.webp)
 
-One command loads the model and keeps it ready. Once it says "Ready", open <http://127.0.0.1:8090>:
+One command loads the model and keeps it ready. Once it says "Ready", open <http://127.0.0.1:8080>:
 
 ```powershell
 python -m src.models.qwen35.drama3_server --model models\Drama-3-NVFP4.basalt
@@ -116,8 +122,6 @@ Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Ne
 on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the integrated Blackwell of the DGX Spark and the RTX Spark
 (Arm64, sm_121), with what does not fit in VRAM
 (the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs. Website: [basaltllm.com](https://basaltllm.com).
-
-<p align="center"><img src="docs/img/frontend.webp" alt="The Basalt web UI while a reply streams" width="720"></p>
 
 **Help wanted:** spare Blackwell compute for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
 

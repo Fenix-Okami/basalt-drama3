@@ -109,11 +109,11 @@ gets each piece as mono PCM16 bytes at 44,100 Hz, and generation waits until it 
 & $py -m src.models.qwen35.drama3_server --model $pack
 ```
 
-It listens on <http://127.0.0.1:8090>, where the [web console](#web-console) is too. `GET /health` says `"loaded": true` once it can speak;
+It listens on <http://127.0.0.1:8080>, where the [web console](#web-console) is too. `GET /health` says `"loaded": true` once it can speak;
 requests that come earlier wait. Ctrl+C stops it.
 
 ```powershell
-curl.exe http://127.0.0.1:8090/v1/audio/speech -H "Content-Type: application/json" -d '{\"input\": \"Did you hear that?\"}' -o question.mp3
+curl.exe http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" -d '{\"input\": \"Did you hear that?\"}' -o question.mp3
 ```
 
 `POST /v1/audio/speech` takes the JSON of OpenAI's speech API and answers with the whole audio file:
@@ -135,7 +135,8 @@ curl.exe http://127.0.0.1:8090/v1/audio/speech -H "Content-Type: application/jso
 - **Failures:** a request that fails [twice](#failed-takes) gets a 500 and the others go on.
 - **Access:** only this computer, unless `--host 0.0.0.0` opens it to the network. Then set `--api-key` or `--api-key-file`; clients send the
   key as `Authorization: Bearer KEY`.
-- **Other options:** `--port`, `--voices` (the folder of saved voices, default `voices`), `--max-frames` and `--no-cpu-experts`.
+- **Other options:** `--port` (default 8080, like Basalt's own server: change one to run both), `--voices` (the folder of saved voices,
+  default `voices`), `--max-frames` and `--no-cpu-experts`.
 
 ### Web console
 
