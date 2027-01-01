@@ -184,6 +184,9 @@ public:
     Result rewind_features(const std::vector<uint8_t>& state);
     /// Experts copied from host memory to the card, and computed by the CPU, since prepare_features.
     Result expert_use(uint64_t& copied, uint64_t& computed);
+    /// Each (layer, expert) pair's core::ExpertHome and its score (kernels::moe::KeptExperts) after the rows that have
+    /// landed, and the rows that halve a score. Empty when no layer keeps only its most used experts on the card.
+    Result expert_scores(std::vector<uint8_t>& homes, std::vector<float>& scores, int& half_life);
     bool weight_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     std::string info_words() const override;
     int64_t disk_min_tokens() const override { return 4096; }

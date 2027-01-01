@@ -187,6 +187,25 @@ model::Result Session::expert_use(uint64_t& copied, uint64_t& computed) {
     return {};
 }
 
+model::Result Session::expert_scores(std::vector<uint8_t>& homes, std::vector<float>& scores, int& half_life) {
+    const size_t E = (size_t) g_.moe_experts;
+    homes.clear();
+    scores.clear();
+    half_life = host_experts_ ? kernels::moe::kShareRows : kernels::moe::kKeepRows;
+    std::vector<unsigned long long> at(E);
+    for (const Layer& L : m_.wd.layers) {
+        if (L.n_slots <= 0) continue;
+        const size_t n = scores.size();
+        scores.resize(n + E);
+        if (cudaMemcpy(at.data(), L.expert_blobs, E * sizeof(at[0]), cudaMemcpyDeviceToHost) != cudaSuccess ||
+            cudaMemcpy(scores.data() + n, L.expert_scores, E * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess)
+            return fail("could not read the experts' scores");
+        const auto first = (uintptr_t) L.expert_slots, last = first + (size_t) L.n_slots * kernels::moe::blob_bytes(g_.n_embd, g_.moe_ff);
+        for (const auto a : at) homes.push_back((uint8_t) (a >= first && a < last ? core::ExpertHome::Vram : core::ExpertHome::Ram));
+    }
+    return {};
+}
+
 model::Result Session::keep_features(int64_t pos, std::vector<uint8_t>& state) {
     if (auto r = settle(pos); !r.ok()) return r;
     state.resize((size_t) m_.n_gdn * st_.gdn_floats * sizeof(float));

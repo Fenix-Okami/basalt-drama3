@@ -43,6 +43,19 @@ int drama3_step_lines_cuda(Drama3Session* session, const int32_t* lines, int n, 
 int drama3_keep(Drama3Session* session);
 int drama3_rewind(Drama3Session* session);
 
+enum { DRAMA3_MAP_CELLS = 576 };
+// What the web console's map shows. A cell is an equal slice of the backbone in layer order.
+typedef struct Drama3Map {
+    int experts;                         // 1: slices of `total` (layer, expert) pairs. 0: all experts stay on the card, and the
+    int cells;                           //    slices are of `total` weight bytes without uses
+    int64_t total;
+    uint8_t homes[DRAMA3_MAP_CELLS];     // 0 in VRAM, 2 in RAM
+    uint32_t uses[DRAMA3_MAP_CELLS];     // since the last map, estimated from decaying scores. Lines that step together count once
+    uint64_t rows, copied, computed;     // since opening: rows read, experts copied to the card and computed by the processor
+} Drama3Map;
+// Read the map from the card. Call it once the results of the last prefill or step have arrived, between two of them.
+int drama3_map(Drama3Session* session, Drama3Map* map);
+
 // Fish's codebook tower for 1, 2, 4 or 8 lines. The caller owns every array, all in CUDA device memory and live until close.
 enum {
     DRAMA3_TOWER_SHARED = 4,       // layers before the first code is drawn
