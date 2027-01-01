@@ -152,9 +152,10 @@ second, the system asks for reduced motion: on Windows, turn on Settings > Acces
 ### Saved voices
 
 **Voices** in the top bar of the server's console (`/voices`) saves a voice under a name, from a sound file or the microphone and the
-exact words in it. Pick one, type a text and press Speak. Direction is the `instructions` above. What was spoken stays in the page
-until a reload, with its seed and a download. Without a seed each press gives a new take. Browsers allow the microphone only on this
-computer or over HTTPS.
+exact words in it. Pick one, type a text and press Speak. The field above the text is the `instructions` of a request. Tags such as
+`[laughs]` or `<whisper>these words</whisper>` go into the text, and the page's Guide has examples to try. What was spoken stays in
+the page's History until a reload, with its seed and a download. Without a seed each press gives a new take. Browsers allow the
+microphone only on this computer or over HTTPS.
 
 | Route | |
 | --- | --- |
@@ -247,7 +248,8 @@ enough texts to keep the batch full.
 - **Quality against Fish's own runtime is not measured**, nor scored by listeners: [what was checked](../precision/drama-3.md#speech-checks).
 - **Linux is not tested.** Neither is any other GPU, nor the DGX Spark.
 - **English, Spanish and Mandarin** are the only languages tried.
-- **Fish's inline cues** such as `[laughs]` reach the model unchanged but were not evaluated.
+- **Fish's tags** reach the model unchanged. In 30 takes with the ten tags that the Voices page offers, none was read aloud and
+  `<whisper>` whispered each time. How good the other sounds are was not evaluated.
 - **License:** the model and any pack made from it are under the Fish Audio Community License. Among other terms, commercial use needs a
   yearly revenue below USD 500,000, a hosted service needs a separate agreement, and the speech may not be used to train other speech
   models. This is no legal advice: read `LICENSE` in the release or `license/LICENSE` in the pack.
