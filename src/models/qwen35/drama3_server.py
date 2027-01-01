@@ -22,7 +22,7 @@ from serve.handler_server import Server
 from serve.security import (api_key_from_file, api_key_of, exposed_without_key, host_allowed, host_names_for, key_matches,
                             origin_allowed, url_host)
 from src.models.qwen35.drama3 import DRAMA3_CHUNK_MAX_NEW_TOKENS, DRAMA3_MAX_PROMPT_ROWS, SpeechSession, _pcm16
-from src.models.qwen35.drama3_console import Console
+from src.models.qwen35.drama3_console import LEFT, Console
 from src.models.qwen35.drama3_voices import Voices
 
 MODEL = "drama-3"
@@ -41,7 +41,7 @@ class Refused(Exception):
 
 
 class Request:
-    """One text to speak. The thread of its connection waits for `done`."""
+    """One text to speak. The thread of its connection waits for `done`. Its `number` comes from the queue."""
 
     def __init__(self, text, voices, seed, direction=""):
         self.text, self.voices, self.seed, self.direction = text, voices, seed, direction
@@ -50,9 +50,9 @@ class Request:
         self.audio = None
         self.error = Refused(503, "the server is stopping")
 
-    def speak(self, session, number):
+    def speak(self, session):
         """The utterance for the model's thread. A failure ends this request only."""
-        started = time.perf_counter()
+        number, started = self.number, time.perf_counter()
         try:
             try:
                 utterance = session.utterance(self.text, seed=self.seed, voices=self.voices, request=number,
@@ -82,26 +82,27 @@ class Queue:
     def __init__(self, console):
         self.console = console
         self.waiting, self.pending = deque(), set()
-        self.count, self.closed = 0, False
+        self.closed = False
         self.changed = threading.Condition()
 
-    def put(self, request):
+    def put(self, request, body):
+        """Add a request. The console shows its `body`."""
         with self.changed:
             if self.closed:
                 raise request.error
+            request.number = self.console.arrived(body)
             self.waiting.append(request)
             self.pending.add(request)
-            self.console.queued = len(self.waiting)
             self.changed.notify()
 
     def leave(self, request):
-        """The client has its answer, or does not wait for it any more."""
+        """The client has its answer, or does not wait for it any more. The request is done once no line speaks it."""
         request.gone.set()
         with self.changed:
             self.pending.discard(request)
             if request in self.waiting:
                 self.waiting.remove(request)
-                self.console.queued = len(self.waiting)
+                request.done.set()
 
     def next(self, session, wait):
         with self.changed:
@@ -109,10 +110,7 @@ class Queue:
                 if not wait or self.closed:
                     return None
                 self.changed.wait(.5)    # Ctrl+C is seen between two waits on Windows
-            request = self.waiting.popleft()
-            self.console.queued = len(self.waiting)
-            self.count += 1
-            return request.speak(session, self.count)
+            return self.waiting.popleft().speak(session)
 
     def close(self):
         """Answer everybody who still waits."""
@@ -131,7 +129,7 @@ def _left(connection):
 
 
 def _options(body, voices):
-    """Check a request in the form of OpenAI's speech API. Return its text, voices, seed, direction and format."""
+    """Check a request in the form of OpenAI's speech API. Return its text, voices, seed and direction, and what to note of it."""
     try:
         data = json.loads(body)
     except ValueError:
@@ -159,7 +157,8 @@ def _options(body, voices):
         raise Refused(400, f"instructions can have up to {DIRECTION} characters, without [ ] < >", "instructions")
     if data.get("stream") or data.get("stream_format") not in (None, "audio"):
         raise Refused(400, "speech is sent when it is complete, not as a stream", "stream")
-    return text, _voices(data.get("voice"), voices), seed, direction, kind
+    noted = {"input": text, "voice": data.get("voice"), "instructions": direction, "response_format": kind, "seed": seed}
+    return text, _voices(data.get("voice"), voices), seed, direction, {k: v for k, v in noted.items() if v not in (None, "")}
 
 
 def _voices(value, voices):
@@ -266,25 +265,30 @@ def make_handler(queue, console, voices, names, api_key, sample_rate=44100):
             return self.rfile.read(size)
 
         def speech(self):
-            text, spoken_by, seed, direction, kind = _options(self.body(), voices)
-            request = Request(text, spoken_by, seed, direction)
-            queue.put(request)
-            try:
-                while not request.done.wait(.25):
-                    if _left(self.connection):
-                        self.close_connection = True
-                        return
-            finally:
-                queue.leave(request)
+            *job, noted = _options(self.body(), voices)
+            kind, request = noted["response_format"], Request(*job)
+            queue.put(request, noted)
+            while not request.done.wait(.25):
+                if not request.gone.is_set() and _left(self.connection):
+                    self.close_connection = True
+                    queue.leave(request)
+            left = request.gone.is_set()
+            queue.leave(request)
+            if left:
+                console.finished(request.number, status=LEFT, error="the client left")
+                return
             if request.audio is None:
+                console.finished(request.number, status=request.error.status, error=str(request.error))
                 raise request.error
             file = io.BytesIO()
             soundfile.write(file, np.frombuffer(_pcm16(request.audio), "<i2"), sample_rate, format=kind.upper())
+            audio = file.getvalue()
+            console.finished(request.number, audio, TYPES[kind])
             self.send_response(200)
             self.send_header("Content-Type", TYPES[kind])
-            self.send_header("Content-Length", str(file.getbuffer().nbytes))
+            self.send_header("Content-Length", str(len(audio)))
             self.end_headers()
-            self.wfile.write(file.getbuffer())
+            self.wfile.write(audio)
 
     return Handler
 

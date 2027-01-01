@@ -15,19 +15,24 @@ import torch
 from serve.handler_server import Server
 from src.models.qwen35 import drama3 as d
 from src.models.qwen35 import drama3_server as s
+from src.models.qwen35.drama3_console import Console
 
 
 class FakeModel:
     """The frames of a text hold the code of its first letter. They come while `go` is set."""
-    lines, watch = 2, None
+    lines = 2
     device = torch.device("cpu")
     cfg = NS(audio_decoder=NS(vocab_size=4096, num_codebooks=10), eos_token_id=-1)
 
-    def __init__(self):
+    def __init__(self, console):
+        self.watch = console
         self.go = threading.Event()
         self.together = []      # the texts of each step
 
     def read(self, take):
+        self.watch.reading(take)
+        take.reused = 0
+        self.watch.speaking(take)
         text = "".join(map(chr, take.tokens))
         take.text, take.started = text, time.perf_counter()
         take.plan = iter([] if text == "fail" else [torch.full((11,), ord(text[0]))] * 30)
@@ -36,17 +41,21 @@ class FakeModel:
         self.go.wait(20)
         time.sleep(.002)
         self.together.append([take.text for take in takes])
+        self.watch.step(takes, self)
         return torch.stack([next(take.plan, torch.full((11,), -1)) for take in takes])
 
     def feed(self, takes):
         pass
 
+    def map(self):
+        return NS(experts=0, cells=1, total=1, homes=[0], uses=[0], rows=0, copied=0, computed=0, held=0, expert_bytes=0)
+
 
 class FakeSession:
     codec = NS(sample_rate=44100, frame_length=2048)
 
-    def __init__(self):
-        self.model, self.voices, self.directions = FakeModel(), {}, []
+    def __init__(self, console):
+        self.model, self.voices, self.directions = FakeModel(console), {}, []
 
     def utterance(self, text, *, seed, voices, request, gone, direction):
         if text == "too long":
@@ -67,9 +76,11 @@ class ServerTest(unittest.TestCase):
         self.enterContext(patch.object(d, "_prompt", rows))
         self.enterContext(patch.object(
             d, "_piece", lambda codec, codes, start: (codes[0, start:] / 200).float().repeat_interleave(2048)))
-        self.console = NS(queued=0, context=4096, get=lambda handler: False, clear=lambda: {"remaining": 0})
+        self.console = Console("drama-3")
+        self.addCleanup(self.console.close)
+        self.console.ready(2, 4096)
         saved = {"anna": ("I am Anna.", 1), "ben": ("I am Ben.", 2)}
-        self.session, self.queue = FakeSession(), s.Queue(self.console)
+        self.session, self.queue = FakeSession(self.console), s.Queue(self.console)
         voices = NS(get=saved.__getitem__, handle=lambda handler: False)
         self.server = Server(("127.0.0.1", 0), s.make_handler(self.queue, self.console, voices, {"localhost"}, self.key))
         self.port = self.server.server_address[1]
@@ -109,7 +120,7 @@ class ServerTest(unittest.TestCase):
                 answers[text] = self.ask(body={"input": text, "response_format": "wav"})
             threads.append(threading.Thread(target=run))
             threads[-1].start()
-            self.until(lambda: self.queue.count + len(self.queue.waiting) >= i + 1)
+            self.until(lambda: self.console.count >= i + 1)
         return answers, threads
 
     def test_requests_share_a_batch(self):
@@ -125,6 +136,11 @@ class ServerTest(unittest.TestCase):
             self.assertAlmostEqual(audio[5000], ord(text[0]) / 200, places=3)    # its own speech, not a neighbor's
         steps = self.session.model.together
         self.assertEqual(steps[1], ["abc", "def"])
+        for request in json.loads(self.ask("GET", "/api/monitor")[2])["requests"]:
+            shown = json.loads(self.ask("GET", f"/api/monitor?id={request['id']}")[2])
+            text = json.loads(shown["input"])["input"]
+            self.assertEqual((shown["state"], shown["usage"]["completion_tokens"]), ("completed", 30))
+            self.assertEqual(self.ask("GET", f"/api/monitor/audio?id={request['id']}")[1:], answers[text][1:])
         self.assertIn(["ghi"], steps)
         self.assertEqual(self.console.queued, 0)
 
@@ -145,6 +161,8 @@ class ServerTest(unittest.TestCase):
             thread.join(20)
         self.assertEqual({text: answer[0] for text, answer in answers.items()}, {"fail": 500, "abc": 200, "too long": 400})
         self.assertIn("at most 4096", json.loads(answers["too long"][2])["error"]["message"])
+        shown = {r["id"]: r["http_status"] for r in json.loads(self.ask("GET", "/api/monitor")[2])["requests"]}
+        self.assertEqual(shown, {"r_0001": 500, "r_0002": 200, "r_0003": 400})
         self.assertEqual(self.ask(body={"input": "abc"})[0], 200)
 
     def test_client_that_left(self):
@@ -158,7 +176,7 @@ class ServerTest(unittest.TestCase):
         connections = []
         for i, text in enumerate(("abc", "def", "ghi"), 1):
             connections.append(send(text))
-            self.until(lambda: self.queue.count + len(self.queue.waiting) == i)
+            self.until(lambda: self.console.count == i)
         steps = self.session.model.together
         self.session.model.go.set()
         self.until(lambda: ["abc", "def"] in steps)
@@ -169,6 +187,8 @@ class ServerTest(unittest.TestCase):
         before = sum("def" in step for step in steps)
         self.session.model.go.set()
         self.until(lambda: not self.queue.pending)
+        self.until(lambda: all(r["status"] for r in self.console.requests.values()))
+        self.assertEqual([r["status"] for r in self.console.requests.values()], [200, 499, 499])
         connections[0].close()
         self.assertLessEqual(sum("def" in step for step in steps), before + 1)
         self.assertFalse(any("ghi" in step for step in steps))
@@ -219,7 +239,7 @@ class ServerTest(unittest.TestCase):
                 answer = self.ask(**kw)
                 self.assertEqual(answer[0], status)
                 self.assertTrue(json.loads(answer[2])["error"]["message"])
-        self.assertEqual(self.queue.count, 0)
+        self.assertEqual(self.console.count, 0)
 
     def test_stopping_answers_who_waits(self):
         answers, threads = self.start("abc", "def", "ghi")
@@ -249,7 +269,8 @@ class KeyTest(ServerTest):
         for headers, status in (({"Authorization": ""}, 401), ({"Authorization": "Bearer wrong"}, 401),
                                 ({"Authorization": "", "x-api-key": "secret"}, 400)):
             self.assertEqual(self.ask(body={}, headers=headers)[0], status)
-        for path, status in (("/health", 200), ("/api-monitor", 404), ("/api/monitor", 401)):    # no console here: 404
+        for path, status in (("/health", 200), ("/api-monitor", 200), ("/api/monitor", 401),
+                             ("/api/monitor/audio?id=r_0001", 401)):
             self.assertEqual(self.ask("GET", path, headers={"Authorization": ""})[0], status)
         self.assertEqual(self.ask(path="/api/monitor/clear", body={}, headers={"Authorization": ""})[0], 401)
 

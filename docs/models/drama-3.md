@@ -139,9 +139,12 @@ curl.exe http://127.0.0.1:8090/v1/audio/speech -H "Content-Type: application/jso
 
 ### Web console
 
-[`Console`](../../src/models/qwen35/drama3_console.py) shows a running model in Basalt's [web console](../console.md): the expert map
-lights the experts that the speech uses, and a frame counts as a token in the speeds. `Model(..., watch=console)` reports to
-it, and `console.get(handler)` answers a server's GET requests.
+[`Console`](../../src/models/qwen35/drama3_console.py) shows the server in Basalt's [web console](../console.md): the expert map
+lights the experts that the speech uses, a frame counts as a token in the speeds, and the queue lists the texts that wait. What only a
+chat model can do is switched off: Chat, Bench, Config, prices, and load, unload and sleep.
+
+**Requests** has each text with its voice and direction, and plays the audio. The server keeps the latest 50 requests in memory, with up
+to 64 MiB of audio. **Clear all** removes them, and with `--api-key` nobody sees them without the key.
 
 The map is read from the card once a second. Lines that speak together count as one use of an expert. If the map changes only once a
 second, the system asks for reduced motion: on Windows, turn on Settings > Accessibility > Visual effects > Animation effects.
