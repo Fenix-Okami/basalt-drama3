@@ -122,13 +122,14 @@ curl.exe http://127.0.0.1:8090/v1/audio/speech -H "Content-Type: application/jso
 | --- | --- |
 | `input` | The text, with speaker tags for a dialogue. Up to 1 MB with the rest of the request. |
 | `voice` | A saved voice's name, or a list with one for each speaker: `["anna", "ben"]` speaks `<\|speaker:0\|>` as anna. Without it, or with `default`, no sample is used. |
+| `instructions` | How to speak the whole text, in your own words: `icy calm, as if you already accepted it`. Up to 200 characters. |
 | `response_format` | `mp3` (default), `wav` or `flac`, all 44.1 kHz mono. |
 | `seed` | Default 42. |
 
 - **Batching:** requests that arrive separately are spoken together, up to `--batch` of them (1, 2, 4 or 8, default 4), each with its own
   voice and seed. A new one joins at the next frame while the others go on, and takes the place of the first that is done when all are
   taken. The rest wait in order of arrival. A request whose client hangs up is dropped.
-- **Not supported:** streaming, `speed` and `instructions` are refused. `model` is not checked, as there is only one.
+- **Not supported:** streaming and `speed` are refused. `model` is not checked, as there is only one.
 - **Long prompts:** voices, history and text share 4,096 rows, which leaves about 80 s for the samples of one request. The others pause
   while a new request's prompt is read, 0.2 s for a short text and 1 to 2 s for a voice that its place in the batch did not speak last.
 - **Failures:** a request that fails [twice](#failed-takes) gets a 500 and the others go on.
@@ -148,8 +149,9 @@ second, the system asks for reduced motion: on Windows, turn on Settings > Acces
 ### Saved voices
 
 **Voices** in the top bar of the server's console (`/voices`) saves a voice under a name, from a sound file or the microphone and the
-exact words in it. Pick one, type a text and press Speak. What was spoken stays in the page until a reload, with its seed and a download.
-Without a seed each press gives a new take. Browsers allow the microphone only on this computer or over HTTPS.
+exact words in it. Pick one, type a text and press Speak. Direction is the `instructions` above. What was spoken stays in the page
+until a reload, with its seed and a download. Without a seed each press gives a new take. Browsers allow the microphone only on this
+computer or over HTTPS.
 
 | Route | |
 | --- | --- |

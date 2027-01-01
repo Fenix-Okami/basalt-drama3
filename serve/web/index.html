@@ -156,6 +156,7 @@ window.BASALT_LOCALE_FILES = {
     <section class="vo-main">
       <div class="vo-hd"><h2 data-i18n="voices.text">Text to speak</h2></div>
       <textarea id="vo-text" dir="auto" aria-label="Text to speak" data-i18n-aria-label="voices.text" placeholder="Type what the voice should say" data-i18n-placeholder="voices.placeholder"></textarea>
+      <label class="vo-dir"><span data-i18n="voices.direction">Direction (optional)</span><input id="vo-direction" maxlength="200" dir="auto" placeholder="How to say it, such as: icy calm, as if you already accepted it" data-i18n-placeholder="voices.directionHint"></label>
       <div class="vo-go">
         <button type="button" class="btn" id="vo-speak" title="Ctrl+Enter" data-i18n="voices.speak">Speak</button>
         <span class="vo-as"><span data-i18n="voices.as">Voice:</span> <b id="vo-as" dir="auto"></b></span>

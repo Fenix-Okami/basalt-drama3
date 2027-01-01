@@ -46,12 +46,13 @@ class FakeSession:
     codec = NS(sample_rate=44100, frame_length=2048)
 
     def __init__(self):
-        self.model, self.voices = FakeModel(), {}
+        self.model, self.voices, self.directions = FakeModel(), {}, []
 
-    def utterance(self, text, *, seed, voices, request, gone):
+    def utterance(self, text, *, seed, voices, request, gone, direction):
         if text == "too long":
             raise ValueError("prompt has 9000 rows; at most 4096")
         self.voices[text] = [words for words, _ in voices]
+        self.directions.append(direction)
         rows = torch.tensor([[ord(c)] * 11 for c in text])
         return d._utterance(self.model, self.codec, (text,), rows, 100, seed, request, voices, gone=gone)
 
@@ -184,6 +185,16 @@ class ServerTest(unittest.TestCase):
             with self.subTest(voice=voice):
                 answer = self.ask(body={"input": "abc", "voice": voice})
                 self.assertEqual((answer[0], json.loads(answer[2])["error"]["param"]), (status, "voice"))
+
+    def test_direction(self):
+        self.session.model.go.set()
+        for given in (None, "", "icy calm,\n as if  it were over ", "冷" * s.DIRECTION):
+            self.assertEqual(self.ask(body={"input": "abc", "instructions": given})[0], 200)
+        self.assertEqual(self.session.directions, ["", "", "icy calm, as if it were over", "冷" * s.DIRECTION])
+        for given in (3, "a" * (s.DIRECTION + 1), "[sad]", "sad <|speaker:1|>"):
+            with self.subTest(given):
+                answer = self.ask(body={"input": "abc", "instructions": given})
+                self.assertEqual((answer[0], json.loads(answer[2])["error"]["param"]), (400, "instructions"))
 
     def test_formats(self):
         self.session.model.go.set()
